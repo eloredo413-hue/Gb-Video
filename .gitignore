@@ -8,3 +8,4 @@ build_dmg/
 __pycache__/
 build_color/
 build_color_test/
+build_dmg_test/

@@ -91,6 +91,7 @@ def fit_palettes(T, pals, cut, iters=3):
                         c[j] = px[rng.integers(len(px))]
             pals[p] = c
         pals[0, 0] = 0                                # palette 0 colour 0: black, for the letterbox
+        pals[0, 3] = 1                                # ... and colour 3 white, for the time bar
     if not cut:
         pals = old + np.clip(pals - old, -PAL_STEP, PAL_STEP)
     return q555(pals)
@@ -129,7 +130,7 @@ def map_addr(side, i):
     return (0x9800 if side == 0 else 0x9C00) + (TOP_ROW + r) * 32 + c
 
 
-def encode(frames, lo, hi, period, budget, thr):
+def encode(frames, lo, hi, period, budget, thr, interval):
     idx = np.zeros((NTILES, 64), np.uint8)            # WRAM tile buffer (indices)
     attr = np.zeros(NTILES, np.uint8)                 # palette per tile, latest
     map_attr = [np.zeros(NTILES, np.uint8), np.zeros(NTILES, np.uint8)]
@@ -156,6 +157,11 @@ def encode(frames, lo, hi, period, budget, thr):
 
         credit = min(credit + budget, 3 * 16 * NTILES)
         fixed = 1 + 64 + 1 + 30
+        if k % interval == 0:
+            # restart point: every tile, and every attribute of both maps
+            map_attr = [np.full(NTILES, 255, np.uint8), np.full(NTILES, 255, np.uint8)]
+            gain[:] = np.inf
+            credit = max(credit, 0)
         changed_attr = set(np.nonzero(attr != map_attr[side])[0])   # carried over from last picture
         new_attr = 0
         sent = []
@@ -163,6 +169,11 @@ def encode(frames, lo, hi, period, budget, thr):
         for i in np.argsort(-gain):
             if gain[i] <= thr or len(sent) >= MAX_NEW_TILES:
                 break
+            if gain[i] == np.inf:                            # restart point: its best palette
+                attr[i] = best[i]
+                idx[i] = allp[i, best[i]]
+                sent.append(i)
+                continue
             p = best[i]
             extra = 0
             if p != attr[i]:
@@ -202,7 +213,7 @@ def encode(frames, lo, hi, period, budget, thr):
             for i in range(g * 8, g * 8 + 8):
                 if mask[i]:
                     rec += tile_bytes(idx[i])
-        credit -= len(rec)
+        credit -= len(rec) - (19 * NTILES if k % interval == 0 else 0)
         records.append(bytes(rec))
         shown.append(pals[attr[:, None], idx].reshape(TH, TW, 8, 8, 3).transpose(0, 2, 1, 3, 4).reshape(H, W, 3))
         if k % 500 == 0:
@@ -221,7 +232,7 @@ def main():
     ap.add_argument("--no-preview", action="store_true")
     ap.add_argument("--budget", type=float, default=0, help="bytes per picture (default: what fits)")
     a = ap.parse_args()
-    assert a.period >= 3
+    assert a.period >= 4, "restart points need 4 refreshes per picture (attributes)"
     os.makedirs(a.build, exist_ok=True)
 
     print(f"audio: {enc.AUDIO_RATE} Hz, 4-bit")
@@ -236,17 +247,32 @@ def main():
     frames = read_frames(a.video, a.period, a.seconds)
     lo, hi = level(frames)
     space = (a.rom_mb << 20) - enc.BANK * (1 + audio_banks)
-    budget = a.budget or space * 0.965 / len(frames)
+    pic_s = a.period * enc.FRAME_DOTS / enc.CPU_HZ
+    interval = enc.key_interval(len(frames), pic_s)
+    nkeys = -(-len(frames) // interval)
+    budget = a.budget or (space * 0.965 - nkeys * 19 * NTILES) / len(frames)
     print(f"video: {len(frames)} pictures at {enc.CPU_HZ / enc.FRAME_DOTS / a.period:.2f} fps, "
           f"{budget:.0f} bytes each on average")
-    records, shown = encode(frames, lo, hi, a.period, budget, a.thr)
-    video = enc.pack_banks(records)
+    records, shown = encode(frames, lo, hi, a.period, budget, a.thr, interval)
+    offsets = []
+    video = enc.pack_banks(records, offsets)
     total = 1 + audio_banks + -(-len(video) // enc.BANK)
     assert total * enc.BANK <= a.rom_mb << 20, f"too big: {total} banks"
     print(f"{total} of {(a.rom_mb << 20) // enc.BANK} banks used")
 
     data = bytearray(audio) + b"\x00" * (audio_banks * enc.BANK - len(audio)) + video
     open(os.path.join(a.build, "data.bin"), "wb").write(data)
+    vbank = 1 + audio_banks
+    entries = []
+    for k in range(0, len(frames), interval):
+        vb, va = divmod(offsets[k], enc.BANK)
+        sample = int(k * pic_s * enc.AUDIO_RATE) & ~1
+        ab, aa = divmod(sample // 2, enc.BANK)
+        entries.append([(vbank + vb) & 255, (vbank + vb) >> 8, va & 255, 0x40 | va >> 8,
+                        (1 + ab) & 255, (1 + ab) >> 8, aa & 255, 0x40 | aa >> 8, 1 - k % 2]
+                       + enc.time_bytes(k * pic_s))
+    open(os.path.join(a.build, "index.bin"), "wb").write(
+        enc.index_block(vbank, len(entries), len(frames) * pic_s, interval, entries))
     with open(os.path.join(a.build, "config.inc"), "w") as f:
         f.write("DEF AUDIO_BANK EQU 1\n")
         f.write(f"DEF VIDEO_BANK EQU {1 + audio_banks}\n")
@@ -254,6 +280,7 @@ def main():
         f.write(f"DEF TIMER_TMA EQU {256 - enc.TIMER_N}\n")
         f.write(f"DEF NR50_CENTER EQU ${enc.nr50(enc.LEVELS // 2):02X}\n")
         f.write(f"DEF ATTR_PER_VBLANK EQU {ATTR_PER_VBLANK}\n")
+        f.write(f"DEF PIC_FRAC EQU {round(pic_s * 65536)}\n")
         f.write("MACRO NR50_LUTS\n")
         for lut in ([enc.nr50(b >> 4) for b in range(256)], [enc.nr50(b & 15) for b in range(256)]):
             for i in range(0, 256, 16):

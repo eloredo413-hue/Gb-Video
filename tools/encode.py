@@ -167,12 +167,15 @@ def encode_video(shades, budget_per_frame, max_reservoir, thr):
     return records, shown
 
 
-def pack_banks(records):
+def pack_banks(records, offsets=None):
+    """offsets, if given, gets where each record starts."""
     out = bytearray()
     for rec in records:
         room = BANK - len(out) % BANK
         if len(rec) + 1 > room:               # keep 1 byte for the $01/$02 marker
             out += b"\x01" + b"\x00" * (room - 1)
+        if offsets is not None:
+            offsets.append(len(out))
         out += rec
     out += b"\x02"
     return out
@@ -270,3 +273,31 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def bcd(n):
+    return (n // 10) << 4 | n % 10
+
+
+def key_interval(npics, seconds_per_pic):
+    """Pictures between restart points: about every 5 s, at most 127 of them."""
+    return max(round(5 / seconds_per_pic), -(-npics // 127))
+
+
+def index_block(video_bank, nkeys, total_s, interval, entries):
+    """The table the players read at $3800 (see src/main.asm, src/dmg.asm)."""
+    m, sec = divmod(int(total_s), 60)
+    m = min(m, 99)
+    out = bytearray([video_bank & 255, video_bank >> 8, nkeys, bcd(m), bcd(sec),
+                     interval & 255, interval >> 8]).ljust(16, b"\0")
+    for e in entries:
+        out += bytes(e).ljust(16, b"\0")
+    assert len(out) <= 0x800
+    return bytes(out)
+
+
+def time_bytes(t):
+    """min, sec (BCD) and the fraction of a second (16 bits) of time t."""
+    m, sec = divmod(int(t), 60)
+    f = int((t - int(t)) * 65536)
+    return [bcd(min(m, 99)), bcd(sec), f & 255, f >> 8]

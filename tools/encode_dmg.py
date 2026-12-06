@@ -21,7 +21,8 @@ Stream: one record per screen refresh, a record never crosses a ROM bank:
   154     NR50 values: scanlines 144..153, then 0..143
   K x 18  VRAM address (low, high) and 16 bytes of tile data
 Each picture is coded against what is in its buffer (the picture before the
-previous one).
+previous one), except at restart points: pictures K and K+1 are sent whole
+every few seconds, so the player can jump to record K*P (index.bin, $3800).
 """
 import argparse
 import os
@@ -38,7 +39,7 @@ LINES = 154
 TILES_PER_REFRESH = 72                 # 144 scanlines, 8 bytes each
 RATE_EXACT = LINES * enc.CPU_HZ / enc.FRAME_DOTS   # 9198.04 Hz
 RATE = round(RATE_EXACT)
-BUF_ADDR = (0x8B50, 0x8010)            # picture k goes to buffer k % 2: B ($9C00 map), A ($9800 map)
+BUF_ADDR = (0x8C30, 0x8010)            # picture k goes to buffer k % 2: B ($9C00 map), A ($9800 map)
 
 
 def read_frames(path, period, seconds):
@@ -67,7 +68,7 @@ def untile(t):
     return t.reshape(TH, TW, 8, 8).transpose(0, 2, 1, 3).reshape(H, W)
 
 
-def encode(shades, period, budget, thr):
+def encode(shades, period, budget, thr, interval):
     """Per picture: the list of (address, 16 bytes) to write, and what will be shown."""
     bufs = [np.zeros((NTILES, 8, 8), np.uint8) for _ in range(2)]   # VRAM starts black
     cap = min(NTILES, period * TILES_PER_REFRESH)
@@ -77,7 +78,10 @@ def encode(shades, period, budget, thr):
         err = ((enc.blur(tgt) - enc.blur(ref)) ** 2).sum((1, 2)) + 0.03 * (tgt != ref).sum((1, 2))
         credit = min(credit + budget, 18 * NTILES * 2.5)
         n = int(min(cap, max(credit, 0) // 18))
-        pick = sorted(i for i in np.argsort(-err)[:n] if err[i] > thr)
+        if k % interval in (0, 1):                     # restart point: whole pictures
+            pick, credit = range(NTILES), max(credit, 0) + 18 * NTILES
+        else:
+            pick = sorted(i for i in np.argsort(-err)[:n] if err[i] > thr)
         writes = []
         for i in pick:
             ref[i] = tgt[i]
@@ -106,12 +110,13 @@ def records(pictures, period, nr50_bytes):
     return out
 
 
-def pack(recs):
+def pack(recs, offsets):
     out = bytearray()
     for rec in recs:
         room = enc.BANK - len(out) % enc.BANK
         if len(rec) + 1 > room:
             out += b"\x02" + b"\xff" * (room - 1)
+        offsets.append(len(out))
         out += rec
     out += b"\x04"
     return out
@@ -144,11 +149,23 @@ def main():
     nr50 = bytes(enc.nr50(int(c)) for c in codes)
 
     space = (a.rom_mb << 20) - enc.BANK - nrec * (2 + LINES)
-    budget = space * 0.95 / npics
+    refresh_s = enc.FRAME_DOTS / enc.CPU_HZ
+    interval = enc.key_interval(npics, a.period * refresh_s)
+    nkeys = -(-npics // interval)
+    budget = (space * 0.95 - nkeys * 2 * 18 * NTILES) / npics
     print(f"video: {npics} pictures at {enc.CPU_HZ / enc.FRAME_DOTS / a.period:.2f} fps, "
           f"~{budget / 18:.0f} of {NTILES} tiles each on average")
-    pictures, shown = encode(shades, a.period, budget, a.thr)
-    data = pack(records(pictures, a.period, nr50))
+    pictures, shown = encode(shades, a.period, budget, a.thr, interval)
+    offsets = []
+    data = pack(records(pictures, a.period, nr50), offsets)
+    entries = []
+    for k in range(0, npics, interval):
+        b, ad = divmod(offsets[k * a.period], enc.BANK)
+        lcdc = 0x91 if k % 2 == 0 else 0x89     # show the buffer picture k is not drawn into
+        entries.append([(1 + b) & 255, (1 + b) >> 8, ad & 255, 0x40 | ad >> 8, lcdc, 0, 0, 0, 0]
+                       + enc.time_bytes(k * a.period * refresh_s))
+    open(os.path.join(a.build, "index.bin"), "wb").write(
+        enc.index_block(1, len(entries), npics * a.period * refresh_s, interval * a.period, entries))
     banks = 1 + -(-len(data) // enc.BANK)
     assert banks * enc.BANK <= a.rom_mb << 20, f"too big: {banks} banks"
     errs = [np.abs(enc.blur(tiles_of(s)) - enc.blur(t)).mean() for s, t in zip(shades, shown)]
