@@ -1,21 +1,24 @@
-; Game Boy Color video player.
+; Game Boy Color video player, in color.
 ;
-; Picture: 160x96 (240 tiles) in 4 shades, letterboxed on the 160x144 screen.
-; A new picture every PERIOD screen refreshes.
+; Picture: 160x96 (240 tiles), letterboxed on the 160x144 screen. Each
+; picture has 8 palettes of 4 colors; each tile uses one (its BG map
+; attribute). A new picture every PERIOD screen refreshes.
 ;
-; * The main loop decodes the next picture into one of two WRAM buffers:
-;   each tile is either new data from the ROM or a copy of the same tile
-;   from the other buffer (which holds the previous picture).
-; * The VBlank interrupt hands a finished buffer to HBlank DMA, which copies
-;   it into the hidden VRAM bank over two refreshes (120 x 16 bytes each).
-;   At the start of the next period the two VRAM banks swap: the BG map at
-;   $9800 uses tiles from bank 0, the one at $9C00 from bank 1, and LCDC
-;   bit 3 picks the map.
+; * The main loop builds the next picture in one WRAM buffer: new tiles
+;   from the ROM overwrite old ones in place (it waits until the buffer has
+;   been copied to VRAM). It also copies the picture's palettes and its list
+;   of BG map attribute changes to WRAM, and keeps the sound ring topped up.
+; * The VBlank interrupt hands the buffer to HBlank DMA, which copies it into
+;   the hidden VRAM bank over two refreshes (120 x 16 bytes each), and
+;   writes the attribute changes into the hidden BG map (up to
+;   ATTR_PER_VBLANK per refresh). At the start of the next period it shows
+;   the new picture: LCDC bit 3 switches between the map at $9800 (tiles
+;   from bank 0) and the one at $9C00 (bank 1), and the new palettes go in
+;   in the same VBlank.
 ; * Sound: channel 3 outputs a constant level and a timer interrupt writes
 ;   the master volume NR50 16384 times a second, so the volume is the
-;   waveform (left + right give 15 levels). The VBlank interrupt keeps a
-;   256-byte ring of samples in WRAM topped up from the ROM.
-; Runs in double-speed mode.
+;   waveform (left + right give 15 levels), from a 256-byte ring in WRAM.
+; Runs in double-speed mode. On an original Game Boy it shows a message.
 
 INCLUDE "config.inc"
 INCLUDE "src/font.inc"
@@ -59,14 +62,17 @@ DEF IE_TIMER  EQU %100
 DEF TOP_ROW   EQU 3            ; picture rows 3..14 of the 18 visible
 DEF BLACK_TILE EQU 240
 
-DEF wBufA EQU $C000            ; 3840 bytes each, $1000 apart
-DEF wBufB EQU $D000
-DEF wRing EQU $CF00            ; 256-byte audio ring
+DEF wRing  EQU $C000           ; 256-byte sound ring
+DEF wPal   EQU $C100           ; 2 x 64 bytes of palettes
+DEF wAttr0 EQU $C200           ; 2 attribute lists, up to 3 x 64 x PERIOD bytes each
+DEF wAttr1 EQU $C200 + 3 * ATTR_PER_VBLANK * PERIOD
+DEF wTiles EQU $D000           ; 3840 bytes, copied to VRAM by HBlank DMA
+    ASSERT wAttr1 + 3 * ATTR_PER_VBLANK * PERIOD <= $D000
 
 SECTION "HRAM vars", HRAM
-hRd:        db      ; audio ring read index (timer interrupt)
+hRd:        db      ; sound ring read index (timer interrupt)
 hNib:       db      ; 1 = high nibble was just played
-hWr:        db      ; audio ring write index (VBlank refill)
+hWr:        db      ; sound ring write index (main loop)
 hAudBankLo: db
 hAudBankHi: db
 hAudPtrLo:  db
@@ -75,17 +81,22 @@ hVidBankLo: db
 hVidBankHi: db
 hVidPtrLo:  db
 hVidPtrHi:  db
-hTarget:    db      ; high byte of the buffer being decoded
-hReady:     db      ; 1 = a decoded picture waits in hReadyBuf
-hReadyBuf:  db
-hXferSrc:   db      ; buffer being copied to VRAM
+hSlot:      db      ; palette/attribute slot the main loop fills next
+hReady:     db      ; 1 = a decoded picture waits
+hReadySlot: db
+hReadyN:    db      ; its number of attribute changes
 hXfer:      db      ; 1 = the hidden VRAM bank got a new picture this period
+hShowSlot:  db      ; palettes to load when it is shown
 hPart2:     db      ; 1 = second half still to start
 hBack:      db      ; hidden VRAM bank
 hPhase:     db      ; refresh within the period
 hStarted:   db      ; sound timer running
 hFrames:    db      ; refresh counter
 hCount:     db
+hAttrLo:    db      ; attribute changes still to write
+hAttrHi:    db
+hAttrN:     db
+hEnd:
 
 SECTION "VBlank vector", ROM0[$40]
     jp VBlankISR
@@ -142,12 +153,12 @@ VBlankISR:
     ldh [hFrames], a
     ldh a, [hPhase]
     or a
-    jr nz, .phase1
+    jp nz, .phase1
 
     ; start of a period: show the picture that was copied last period
     ldh a, [hXfer]
     or a
-    jr z, .noSwap
+    jp z, .noSwap
     ldh a, [rLCDC]
     xor %1000
     ldh [rLCDC], a
@@ -156,6 +167,19 @@ VBlankISR:
     ldh [hBack], a
     xor a
     ldh [hXfer], a
+    ld a, $80                   ; its palettes, in the same VBlank
+    ldh [rBCPS], a
+    ldh a, [hShowSlot]
+    rrca
+    rrca                        ; slot * 64
+    add LOW(wPal)
+    ld l, a
+    ld h, HIGH(wPal)
+    ld c, LOW(rBCPD)
+    REPT 64
+    ld a, [hl+]
+    ldh [c], a
+    ENDR
     ldh a, [hStarted]
     or a
     jr nz, .noSwap
@@ -180,8 +204,7 @@ VBlankISR:
     ldh [hPart2], a
     ldh a, [hBack]
     ldh [rVBK], a
-    ldh a, [hReadyBuf]
-    ldh [hXferSrc], a
+    ld a, HIGH(wTiles)
     ldh [rHDMA1], a
     xor a
     ldh [rHDMA2], a
@@ -189,6 +212,20 @@ VBlankISR:
     ldh [rHDMA4], a
     ld a, $80 | (120 - 1)       ; HBlank DMA, 1920 bytes
     ldh [rHDMA5], a
+    ldh a, [hReadySlot]         ; its palettes and attribute changes
+    ldh [hShowSlot], a
+    or a
+    ld a, LOW(wAttr0)
+    ld b, HIGH(wAttr0)
+    jr z, .slot0
+    ld a, LOW(wAttr1)
+    ld b, HIGH(wAttr1)
+.slot0
+    ldh [hAttrLo], a
+    ld a, b
+    ldh [hAttrHi], a
+    ldh a, [hReadyN]
+    ldh [hAttrN], a
     jr .phaseDone
 
 .phase1
@@ -199,8 +236,7 @@ VBlankISR:
     jr z, .phaseDone
     xor a
     ldh [hPart2], a
-    ldh a, [hXferSrc]
-    add $07
+    ld a, HIGH(wTiles + $780)
     ldh [rHDMA1], a
     ld a, $80
     ldh [rHDMA2], a
@@ -220,7 +256,51 @@ VBlankISR:
     ldh [hPhase], a
     ei                          ; the sound timer may interrupt the rest
 
-    ; top up the audio ring
+    ; attribute changes for the hidden map (VRAM bank 1)
+    ldh a, [hAttrN]
+    or a
+    jr z, .attrDone
+    cp ATTR_PER_VBLANK + 1
+    jr c, .few
+    ld a, ATTR_PER_VBLANK
+.few
+    ld c, a
+    ldh a, [hAttrN]
+    sub c
+    ldh [hAttrN], a
+    ldh a, [hAttrLo]
+    ld l, a
+    ldh a, [hAttrHi]
+    ld h, a
+    ld a, 1
+    ldh [rVBK], a
+.attr
+    ld a, [hl+]
+    ld e, a
+    ld a, [hl+]
+    ld d, a
+    ld a, [hl+]
+    ld [de], a
+    dec c
+    jr nz, .attr
+    ldh a, [hBack]              ; HBlank DMA writes to the hidden bank
+    ldh [rVBK], a
+    ld a, l
+    ldh [hAttrLo], a
+    ld a, h
+    ldh [hAttrHi], a
+.attrDone
+    pop hl
+    pop de
+    pop bc
+    pop af
+    reti
+
+; Top up the sound ring from the ROM. Keeps all registers but af.
+Refill:
+    push bc
+    push de
+    push hl
     ldh a, [hWr]
     ld e, a
     ld d, HIGH(wRing)
@@ -228,7 +308,7 @@ VBlankISR:
     ldh a, [hRd]
     sub b
     dec a
-    jr z, .ringFull
+    jr z, .full
     ld c, a
     ldh a, [hAudBankHi]         ; (high bit first: some emulators treat
     ld [$3000], a               ;  $3000 like $2000)
@@ -253,16 +333,15 @@ VBlankISR:
     ldh [hAudPtrLo], a
     ld a, h
     ldh [hAudPtrHi], a
-    ldh a, [hVidBankHi]         ; give the decoder its bank back
+    ldh a, [hVidBankHi]         ; back to the video bank
     ld [$3000], a
     ldh a, [hVidBankLo]
     ld [$2000], a
-.ringFull
+.full
     pop hl
     pop de
     pop bc
-    pop af
-    reti
+    ret
 .nextBank
     ldh a, [hAudBankLo]
     add 1
@@ -342,7 +421,7 @@ Restart:
     ld a, $87
     ldh [rNR34], a              ; trigger: the same level forever
 
-    ; VRAM: both banks cleared (black)
+    ; VRAM: both banks cleared, maps with palette 0
     ld a, 1
     ldh [rVBK], a
     call ClearVRAM
@@ -358,30 +437,25 @@ Restart:
     ld hl, $9C00
     call DrawMap
 
-    ; palette 0: black, dark grey, light grey, white
+    ; all palettes black until the first picture
     ld a, $80
     ldh [rBCPS], a
-    ld hl, Palette
-    ld b, 8
+    ld b, 64
+    xor a
 .pal
-    ld a, [hl+]
     ldh [rBCPD], a
     dec b
     jr nz, .pal
 
-    ; WRAM buffers start black, like VRAM
-    ld hl, wBufA
+    ld hl, wTiles               ; the picture buffer starts black, like VRAM
     ld bc, 240 * 16
     ld d, 0
-    call Fill
-    ld hl, wBufB                ; (stops short of the stack at $DFxx)
-    ld bc, 240 * 16
     call Fill
 
     ; state
     xor a
     ld hl, hRd
-    ld b, hCount - hRd + 1
+    ld b, hEnd - hRd
 .vars
     ld [hl+], a
     dec b
@@ -401,8 +475,7 @@ Restart:
     ld a, LOW(VIDEO_BANK)
     ldh [hVidBankLo], a
     ld [$2000], a
-    ld a, HIGH(wBufA)
-    ldh [hTarget], a
+    call Refill
 
     ld a, LCDC_ON
     ldh [rLCDC], a
@@ -413,8 +486,15 @@ Restart:
     ei
 
 MainLoop:
+    call Refill
     ldh a, [hReady]             ; wait until the last picture was taken
     or a
+    jr nz, MainLoop
+    ldh a, [hPart2]             ; ... and has been copied out of the buffer
+    or a
+    jr nz, MainLoop
+    ldh a, [rHDMA5]
+    inc a                       ; $FF: no transfer running
     jr nz, MainLoop
     ldh a, [hVidPtrLo]
     ld l, a
@@ -440,35 +520,58 @@ MainLoop:
     jr .cmd
 
 .picture
-    ldh a, [hTarget]
-    ld d, a
-    ld e, 0
+    ldh a, [hSlot]              ; palettes
+    rrca
+    rrca
+    add LOW(wPal)
+    ld e, a
+    ld d, HIGH(wPal)
+    ld c, 64
+.palCopy
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    dec c
+    jr nz, .palCopy
+    ld a, [hl+]                 ; attribute changes: N x 3 bytes
+    ldh [hReadyN], a
+    ld c, a
+    ldh a, [hSlot]
+    or a
+    ld de, wAttr0
+    jr z, .attrSlot
+    ld de, wAttr1
+.attrSlot
+    ld a, c
+    or a
+    jr z, .tiles
+.attrCopy
+    REPT 3
+    ld a, [hl+]
+    ld [de], a
+    inc de
+    ENDR
+    dec c
+    jr nz, .attrCopy
+
+.tiles
+    ld de, wTiles
     ld a, 30
     ldh [hCount], a
 .byte
+    call Refill
     ld a, [hl+]
     ld c, a
     ld b, 8
 .bit
     sla c
     jr c, .new
-    push hl                     ; unchanged: copy from the other buffer
-    ld a, d
-    xor $10
-    ld h, a
-    ld l, e
-    REPT 15
-    ld a, [hl+]
-    ld [de], a
-    inc e
-    ENDR
-    ld a, [hl]
-    ld [de], a
-    inc de
-    pop hl
-    dec b
-    jr nz, .bit
-    jr .byteDone
+    ld a, e                     ; unchanged: skip it
+    add 16
+    ld e, a
+    jr nc, .next
+    inc d
+    jr .next
 .new
     REPT 15
     ld a, [hl+]
@@ -478,9 +581,9 @@ MainLoop:
     ld a, [hl+]
     ld [de], a
     inc de
+.next
     dec b
     jr nz, .bit
-.byteDone
     ldh a, [hCount]
     dec a
     ldh [hCount], a
@@ -490,21 +593,23 @@ MainLoop:
     ldh [hVidPtrLo], a
     ld a, h
     ldh [hVidPtrHi], a
-    ldh a, [hTarget]
-    ldh [hReadyBuf], a
-    xor HIGH(wBufA ^ wBufB)
-    ldh [hTarget], a
+    ldh a, [hSlot]
+    ldh [hReadySlot], a
+    xor 1
+    ldh [hSlot], a
     ld a, 1
     ldh [hReady], a
     jp MainLoop
 
 .end                            ; let the last picture show, then start over
+    call Refill
     ldh a, [hReady]
     or a
     jr nz, .end
     xor a
     ldh [hFrames], a
 .hold
+    call Refill
     ldh a, [hFrames]
     cp PERIOD * 2 + 90
     jr c, .hold
@@ -556,8 +661,6 @@ DrawMap:                        ; hl = map; black rows around 20x12 picture tile
     jr nz, .row
     ret
 
-Palette:
-    GREY_PALETTE
 
 ; An original Game Boy (or Pocket) can't play the video: say so on screen.
 NeedsColor:

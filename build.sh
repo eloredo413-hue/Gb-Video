@@ -6,9 +6,9 @@ set -e
 cd "$(dirname "$0")"
 VIDEO="$1"; OUT="${2:-$(basename "${VIDEO%.*}").gbc}"
 shift; [ $# -gt 0 ] && shift
-B=build
+B=build_color
 mkdir -p "$B"
-python3 tools/encode.py "$VIDEO" "$B" "$@"
+python3 tools/encode_color.py "$VIDEO" "$B" "$@"
 rgbasm -I "$B/" -o "$B/main.o" src/main.asm
 rgblink -n "$B/main.sym" -o "$B/code.gb" "$B/main.o"
 head -c 16384 "$B/code.gb" > "$OUT"

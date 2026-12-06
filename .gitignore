@@ -6,3 +6,5 @@ build/
 *.png
 build_dmg/
 __pycache__/
+build_color/
+build_color_test/
