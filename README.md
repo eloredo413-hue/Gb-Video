@@ -7,7 +7,8 @@ Turns a video file into a Game Boy Color ROM that plays it with sound.
 * Sound: 16384 Hz, 15 levels.
 * ROM: MBC5, up to 8 MB. The 4:09 test video fills 485 of the 512 banks.
 * Needs a Game Boy Color or Game Boy Advance (or an emulator in GBC mode). It uses the Color's
-  double speed mode, its second VRAM bank and HBlank DMA. On an original Game Boy it shows a blank screen.
+  double speed mode, its second VRAM bank and HBlank DMA. On an original Game Boy it shows a message
+  saying so. For the original Game Boy there is a separate ROM, see below.
 * When the video ends it starts again.
 
 ## Building
@@ -32,7 +33,19 @@ Encoder options (`tools/encode.py`):
 | `--thr T` | 0.4 | smallest change to a tile worth sending |
 | `--seconds S` | all | only encode the first S seconds |
 
-## How it works
+## Original Game Boy version
+    ./build_dmg.sh Goodfellas.mp4             # -> Goodfellas_DMG.gb (8 MB), runs on every model
+
+160x72 picture (a wider crop), 15 pictures a second, 9198 Hz sound. The original has no DMA into
+video memory and only one VRAM bank, so `src/dmg.asm` works differently: there are no interrupts and
+one loop follows the screen line by line. On every scanline it writes one sound sample to NR50. In
+the HBlank of every visible line it copies 8 bytes into VRAM, which is half a tile per line and up to 72 tiles
+per screen refresh. The 180-tile picture is small enough for two copies to fit in VRAM. One uses
+`$8000` addressing with map `$9800` and the other `$8800` addressing with map `$9C00`. Flipping LCDC
+bits 3 and 4 in VBlank swaps them. The data is one record per screen refresh, holding its 154 sound
+samples and up to 72 tiles (`tools/encode_dmg.py`).
+
+## How it works (Color version)
 * **Video data.** A full picture is 240 tiles of 16 bytes (3840 bytes), too much to store every
   picture of a 4-minute video in 8 MB. Each picture only stores the tiles that changed:
   per group of 8 tiles, one byte says which ones are new, followed by their data. The encoder has a byte
