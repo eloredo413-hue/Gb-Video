@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Colour of Light, 1700–2020s</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a quiet, after-dark museum caption — warm, exact, unhurried.
+   IDEA: a lighting designer's gel swatch book, one page per era.
+   PICTURE: a glowing ribbon of every era's light, then a lit room and a measured spectrum per light source.
+   COLOUR and TYPE: near-black room, the lights themselves supply all colour; Fraunces titles, Inter body.
+   LAYOUT: ribbon across the top, then one band per era: room on the left, sources + spectra on the right. */
+:root{color-scheme:dark;--bg:#0d0c0b;--ink:#efe9e1;--mute:#a59d92;--line:#2a2622;--card:#151311}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:Fraunces,Georgia,serif;font-weight:600;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,5vw,52px)}
+h2{font-size:clamp(28px,3.4vw,40px)}
+.lede{max-width:66ch;color:var(--mute);margin:14px 0 0}
+header.band{padding-bottom:20px}
+.ribbon{display:grid;grid-template-columns:repeat(15,minmax(0,1fr));gap:3px;height:clamp(220px,34vw,340px);margin-top:26px}
+.ribbon a{position:relative;border-radius:6px;text-decoration:none;color:#111;overflow:hidden;box-shadow:0 0 40px -12px var(--glow);transition:transform .25s}
+.ribbon a:hover,.ribbon a:focus-visible{transform:translateY(-6px);outline:none}
+.ribbon a:focus-visible{box-shadow:0 0 0 2px var(--ink)}
+.ribbon span{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);writing-mode:vertical-rl;rotate:180deg;font-size:13px;font-weight:600;white-space:nowrap;background:rgba(255,255,255,.55);padding:6px 2px;border-radius:4px}
+.axis{display:flex;justify-content:space-between;color:var(--mute);font-size:13px;margin-top:8px}
+.key{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 28px;margin-top:22px;color:var(--mute);font-size:14px}
+.key b{color:var(--ink);font-weight:600}
+.key canvas{display:block;width:100%;height:34px;border-radius:4px;margin-bottom:6px;background:#000}
+section.era{border-top:1px solid var(--line)}
+.era .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:clamp(20px,3vw,44px);margin-top:22px;align-items:start}
+.era .sub{color:var(--mute);margin:10px 0 0;max-width:70ch}
+.room{position:relative;aspect-ratio:4/3;border-radius:10px;overflow:hidden;background:#100e0c}
+.room svg{position:absolute;inset:0;width:100%;height:100%}
+.room .cap{position:absolute;left:12px;bottom:10px;font-size:13px;color:rgba(255,255,255,.8);text-shadow:0 1px 3px #000}
+.swatch{height:22px;border-radius:5px;margin-top:10px}
+.swlab{font-size:13px;color:var(--mute);margin-top:4px}
+.src{display:grid;grid-template-columns:40px minmax(0,1fr);gap:4px 14px;padding:14px 0;border-bottom:1px solid var(--line)}
+.src:first-child{padding-top:0}
+.dot{width:34px;height:34px;border-radius:50%;margin-top:2px}
+.src h3{margin:0;font-size:16px;font-weight:600;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.src h3 small{font-weight:400;color:var(--mute);font-size:13px;white-space:nowrap}
+.src p{margin:2px 0 0;font-size:14px;color:var(--mute)}
+.spec{grid-column:2;position:relative;height:48px;margin-top:6px;background:#000;border-radius:4px;overflow:hidden}
+.spec canvas{position:absolute;inset:0;width:100%;height:100%}
+.nm{grid-column:2;display:flex;justify-content:space-between;font-size:13px;color:#6f675e}
+footer{color:var(--mute);font-size:14px;border-top:1px solid var(--line)}
+@media(max-width:760px){.era .grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.ribbon{gap:2px}.ribbon span{font-size:13px;padding:4px 1px}}
+@media(prefers-reduced-motion:reduce){.ribbon a{transition:none}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>The colour of artificial light, 1700 to now</h1>
+<p class="lede">Each stripe is what indoor and street light looked like in that era, warmest at the top. The 1700s and 1800s are shown by century, everything from 1900 by decade. Below, each era gets a lit room and the measured spectrum of each light source.</p>
+<nav class="ribbon" id="ribbon" aria-label="Eras"></nav>
+<div class="axis"><span>1700s · flame</span><span>1900s · filament</span><span>2020s · LED</span></div>
+<div class="key" id="key"></div>
+</div></header>
+<main id="eras"></main>
+<footer class="band"><div class="wrap">Colours are computed from colour temperature (Kelvin) or from the typical emission lines of each lamp type; spectra are simplified shapes drawn from published spectral data, scaled so each peak is full height. Real lamps vary by maker, age and fuel. Screens show colours approximately.</div></footer>
+<script>
+{
+/* --- light sources --- k = colour temperature; bb = blackbody (flame/filament); l = [centre nm, height, width] peaks */
+const S={
+ hearth:{n:'Hearth / wood fire',y:'always',k:1700,bb:1700,t:'The main light of most homes after dark.'},
+ candle:{n:'Candle (tallow, beeswax)',y:'—1900s',k:1850,bb:1850,t:'Tallow smoked and guttered; beeswax for the rich.'},
+ oil:{n:'Oil lamp (whale, olive, rapeseed)',y:'—1860s',k:1900,bb:1900,t:'Wick in an open reservoir, dim and orange.'},
+ argand:{n:'Argand lamp',y:'1780',k:2000,bb:2000,t:'Hollow wick and glass chimney: brighter, slightly whiter.'},
+ gas:{n:'Coal-gas lamp (fishtail burner)',y:'1810s',k:2000,bb:2000,t:'Lit city streets and wealthy parlours.'},
+ kero:{n:'Kerosene lamp',y:'1850s',k:2000,bb:2050,t:'Cheap and everywhere until rural electrification.'},
+ arc:{n:'Carbon arc lamp',y:'1870s',k:3900,bb:3900,l:[[388,.25,6]],t:'Blinding, bluish-white street and factory light.'},
+ carbon:{n:'Carbon-filament bulb',y:'1879',k:2100,bb:2100,t:'Edison’s bulb: amber, about 16 candles.'},
+ mantle:{n:'Gas mantle (Welsbach)',y:'1890s',hex:'#f3efc6',bb:2500,bw:.5,l:[[530,.7,40]],t:'Glowing mesh, a cool greenish-white.'},
+ tung1:{n:'Tungsten bulb, vacuum',y:'1906',k:2400,bb:2400,t:'Tungsten filament, whiter than carbon.'},
+ tung:{n:'Incandescent bulb (gas-filled tungsten)',y:'1913',k:2700,bb:2700,t:'The classic warm household bulb for a century.'},
+ neon:{n:'Neon sign',y:'1910',hex:'#ff4a26',l:[[585,.6,1.5],[588,.4,1.5],[603,.3,1.5],[607,.4,1.5],[614,.5,1.5],[617,.4,1.5],[626,.5,1.5],[633,.7,1.5],[640,1,1.5],[650,.6,1.5],[660,.4,1.5],[692,.4,1.5],[703,.6,1.5]],t:'Pure neon gas glows red-orange.'},
+ argon:{n:'“Blue neon” (argon + mercury)',y:'1920s',hex:'#6d9dff',l:[[405,.5,2],[436,1,2],[546,.6,2],[578,.3,2]],t:'Signs in blue, green and white tubes.'},
+ hg:{n:'Mercury-vapour street lamp',y:'1930s',hex:'#cde3ec',l:[[405,.35,2],[436,.8,2],[546,1,2],[577,.5,2],[579,.5,2]],bb:5000,bw:.08,t:'Cold blue-green, made faces look ghostly.'},
+ lps:{n:'Low-pressure sodium',y:'1932',hex:'#ffa400',l:[[589,1,1.5]],t:'One wavelength: everything turns monochrome yellow.'},
+ flcool:{n:'Fluorescent tube, “cool white”',y:'1938',k:4100,hex:'#f2f6ee',l:[[405,.3,2],[436,.6,2],[546,.9,2],[578,.4,2],[580,.8,60],[480,.35,40]],t:'Offices, schools and factories; faint greenish cast.'},
+ flday:{n:'Fluorescent tube, “daylight”',y:'1940s',k:6500,hex:'#e6eeff',l:[[405,.3,2],[436,.7,2],[546,.9,2],[578,.4,2],[560,.6,70],[470,.6,40]],t:'Bluer tubes for drafting and shops.'},
+ flwarm:{n:'Fluorescent tube, “warm white”',y:'1950s',k:3000,hex:'#ffe0b5',l:[[405,.2,2],[436,.4,2],[546,.8,2],[578,.3,2],[595,1,55],[490,.15,40]],t:'Kitchens and homes wanted a softer tube.'},
+ crt:{n:'TV screen glow (CRT)',y:'1950s',k:9300,hex:'#b8ccff',l:[[450,.8,20],[530,1,22],[611,.8,3],[626,.4,3]],t:'Blue flicker in the living room after dark.'},
+ halo:{n:'Halogen lamp',y:'1959',k:3000,bb:3000,t:'Brighter, whiter filament in quartz; spotlights and torchieres.'},
+ hps:{n:'High-pressure sodium street lamp',y:'1965',k:2000,hex:'#ffae5a',l:[[598,1,24],[589,-.7,5],[568,.6,8],[617,.5,10],[819,.2,4]],t:'The orange night glow of cities for 40 years.'},
+ mh:{n:'Metal halide (stadiums, stores)',y:'1960s',k:4200,hex:'#eef1ff',bb:4200,bw:.45,l:[[410,.4,2],[436,.5,2],[451,.4,2],[471,.35,2],[498,.4,2],[535,.6,2],[546,.6,2],[570,.5,2],[589,.6,2],[600,.4,2],[620,.35,2],[671,.3,2]],t:'Crisp white for sports, car lots and malls.'},
+ cfl:{n:'Compact fluorescent (CFL), warm',y:'1980',k:2700,hex:'#ffd7a6',l:[[436,.25,2],[487,.2,3],[545,.75,4],[587,.25,4],[611,1,4],[631,.25,4],[546,.2,30]],t:'Spiky three-phosphor light; saves energy, odd colours.'},
+ fl841:{n:'T8 fluorescent, tri-phosphor 4100 K',y:'1980s',k:4100,hex:'#f6f3ec',l:[[436,.45,2],[487,.3,3],[545,1,4],[587,.25,4],[611,.85,4],[546,.2,30]],t:'Office ceilings, better colour than old tubes.'},
+ ledind:{n:'Blue / white LED (indicators, torches)',y:'1993–96',k:7000,hex:'#e4ecff',l:[[452,1,9],[555,.55,55]],t:'Cold, bluish first white LEDs.'},
+ xenon:{n:'Xenon HID headlights',y:'1990s',k:4500,hex:'#e9f0ff',bb:4500,bw:.4,l:[[589,.5,3],[465,.4,4],[535,.4,4],[820,.3,4]],t:'Bluish car headlights on the road at night.'},
+ ledcool:{n:'Early white LED bulb',y:'2000s',k:6000,hex:'#eaf0ff',l:[[450,1,10],[560,.7,55]],t:'Blue spike plus yellow phosphor; harsh and cool.'},
+ lcd:{n:'Laptop / phone screen',y:'2000s',k:6500,hex:'#dfe8ff',l:[[450,1,10],[532,.7,28],[625,.55,20]],t:'Blue-heavy glow that follows you everywhere.'},
+ ledwarm:{n:'Warm LED bulb 2700 K',y:'2010s',k:2700,hex:'#ffd29d',l:[[450,.3,10],[605,1,60],[545,.35,40]],t:'Replaced the incandescent in most homes.'},
+ ledst:{n:'LED street light 4000 K',y:'2010s',k:4000,hex:'#fff0dc',l:[[450,.75,10],[575,1,60]],t:'Cities swapped orange sodium for bright white.'},
+ rgb:{n:'Smart RGB bulb / strip',y:'2012',hex:'#b36bff',l:[[465,1,10],[525,.8,15],[630,.9,9]],t:'Any colour on demand: red, green, blue mixed.'},
+ ledcri:{n:'High-CRI warm LED',y:'2020s',k:2700,hex:'#ffd3a1',l:[[410,.3,10],[520,.35,60],[610,1,70]],t:'Violet-pumped, a smooth curve close to a filament.'},
+ tune:{n:'Tunable white LED',y:'2020s',k:4000,hex:'#fff1dd',grad:['#ff9b3d','#ffd5a1','#fff4e8','#e3ecff'],l:[[450,.55,10],[540,.6,45],[610,.8,55]],t:'Shifts from 1,800 K at night to 6,500 K by day.'},
+ st3k:{n:'LED street light 3000 K',y:'2020s',k:3000,hex:'#ffe0b8',l:[[450,.4,10],[595,1,60]],t:'Warmer street LEDs, kinder to sleep and wildlife.'}
+};
+/* --- eras: sources in order of how much of the light they made --- */
+const E=[
+ ['1700s','century','Light was a flame','Every light was fire at 1,700–2,000 K: deep orange, almost no blue. Rooms were dark outside the circle of a candle.',['hearth','candle','oil','argand']],
+ ['1800s','century','Gas, kerosene, then electricity','Gas lit the cities and kerosene the farms, still amber. At the very end came harsh arc lamps and Edison’s carbon bulb.',['kero','gas','candle','oil','arc','carbon']],
+ ['1900s','decade','Early electric amber','Carbon bulbs and gas mantles side by side. The mantle’s greenish-white was the “modern” look.',['carbon','mantle','kero','arc']],
+ ['1910s','decade','Tungsten whitens the bulb','Tungsten filaments ran hotter and whiter. The first neon signs glowed in Paris.',['tung1','tung','mantle','neon']],
+ ['1920s','decade','The warm bulb takes over','Gas-filled 2,700 K bulbs fill homes; red and blue neon fills the streets of the Jazz Age.',['tung','neon','argon','kero']],
+ ['1930s','decade','Blue-green and yellow streets','Mercury-vapour and low-pressure sodium lamps changed the colour of night roads.',['tung','hg','lps','neon']],
+ ['1940s','decade','Fluorescent arrives','Fluorescent tubes (1938) light wartime factories and offices; homes stay incandescent.',['tung','flcool','flday','hg']],
+ ['1950s','decade','Office white, home amber, TV blue','Cool-white tubes everywhere at work; the blue CRT glow arrives in the living room.',['tung','flcool','flwarm','crt','neon']],
+ ['1960s','decade','Halogen and sodium','Halogen spotlights, metal-halide stadiums and the first orange high-pressure sodium streets.',['tung','flcool','halo','hps','mh','crt']],
+ ['1970s','decade','The orange-night city','HPS spreads across cities. Warm-white tubes and incandescent dominate interiors.',['tung','flwarm','hps','crt','mh']],
+ ['1980s','decade','Tri-phosphor and the first CFLs','Better fluorescents; the compact fluorescent bulb appears; neon makes a comeback.',['tung','fl841','cfl','halo','hps','neon']],
+ ['1990s','decade','Halogen torchieres, blue LEDs','Halogen floor lamps everywhere; the blue LED (1993) makes white LEDs possible.',['tung','halo','fl841','cfl','hps','ledind','xenon']],
+ ['2000s','decade','The CFL decade','Twisty CFLs replace bulbs; screens and early cold-white LEDs add blue to the night.',['cfl','tung','fl841','hps','ledcool','lcd']],
+ ['2010s','decade','LED everywhere','Warm LED bulbs take homes, 4,000 K LEDs take streets, smart RGB bulbs arrive.',['ledwarm','ledst','lcd','fl841','rgb']],
+ ['2020s','decade','Tuned, warmer, better colour','Warmer 3,000 K street LEDs, high-colour-quality bulbs, tunable white that follows the day.',['ledcri','tune','st3k','lcd','rgb']]
+];
+/* --- colour helpers --- */
+const kRGB=k=>{const t=k/100;let r,g,b;r=t<=66?255:329.7*(t-60)**-.1332;g=t<=66?99.47*Math.log(t)-161.12:288.12*(t-60)**-.0755;b=t>=66?255:t<=19?0:138.52*Math.log(t-10)-305.04;const c=v=>Math.round(Math.max(0,Math.min(255,v)));return `rgb(${c(r)},${c(g)},${c(b)})`};
+const col=s=>s.hex||kRGB(s.k);
+const wl=n=>{let r=0,g=0,b=0;if(n<440){r=-(n-440)/60;b=1}else if(n<490){g=(n-440)/50;b=1}else if(n<510){g=1;b=-(n-510)/20}else if(n<580){r=(n-510)/70;g=1}else if(n<645){r=1;g=-(n-645)/65}else r=1;const f=n<420?.3+.7*(n-380)/40:n>700?.3+.7*(780-n)/80:1;const c=v=>Math.round(255*(v*f)**.8);return [c(r),c(g),c(b)]};
+const planck=(n,T)=>{const l=n*1e-9;return 1/(l**5*(Math.exp(1.4388e-2/(l*T))-1))};
+const spd=s=>{const a=[];for(let n=380;n<=780;n++){let v=0;if(s.bb)v+=(s.bw??1)*planck(n,s.bb)/planck(Math.min(780,Math.max(380,2.898e6/s.bb)),s.bb);for(const [c,h,w] of s.l||[])v+=h*Math.exp(-((n-c)**2)/(2*(w/2)**2));a.push(Math.max(0,v))}const m=Math.max(...a)||1;return a.map(v=>v/m)};
+const drawSpec=(cv,s)=>{const d=spd(s),W=cv.clientWidth,H=cv.clientHeight,r=devicePixelRatio||1;if(!W)return;cv.width=W*r;cv.height=H*r;const x=cv.getContext('2d');x.scale(r,r);for(let i=0;i<W;i++){const p=i/W*400,n=380+p,v=d[Math.round(p)],[R,G,B]=wl(n);x.fillStyle=`rgba(${R},${G},${B},.13)`;x.fillRect(i,0,1,H);x.fillStyle=`rgb(${R},${G},${B})`;const h=v*(H-3);x.fillRect(i,H-h,1,h)}};
+const kLab=s=>s.k?(s.grad?'1,800–6,500 K':`${s.k.toLocaleString()} K`):(s.hex==='#ffa400'?'589 nm only':'line colour');
+/* --- ribbon --- */
+const grad=e=>e[4].slice(0,4).map(k=>col(S[k])).join(',');
+document.getElementById('ribbon').innerHTML=E.map((e,i)=>`<a href="#e${e[0]}" style="--glow:${col(S[e[4][0]])};background:linear-gradient(180deg,${grad(e)})" aria-label="${e[0]}: ${e[2]}"><span>${e[0]}</span></a>`).join('');
+/* --- key --- */
+const keys=[['Smooth hill','Flame or hot filament: a continuous rainbow, heavy in red.',{bb:2000}],['Thin spikes','Glowing gas (neon, sodium, mercury): just a few colours.',S.hg],['Spike + hump','White LED: blue chip plus a yellow phosphor.',S.ledcool]];
+document.getElementById('key').innerHTML=keys.map((k,i)=>`<div><canvas id="k${i}"></canvas><b>${k[0]}</b> — ${k[1]}</div>`).join('');
+/* --- rooms --- */
+const pos=[[50,22],[16,40],[86,38],[30,70],[78,72],[60,50],[40,45]];
+const room=(e,id)=>{const ss=e[4];const glows=ss.map((k,i)=>{const p=pos[i%pos.length],r=i?28:46,o=i?.55:.95;return `<radialGradient id="${id}g${i}" cx="${p[0]}%" cy="${p[1]}%" r="${r}%"><stop offset="0" stop-color="${col(S[k])}" stop-opacity="${o}"/><stop offset=".55" stop-color="${col(S[k])}" stop-opacity="${o*.25}"/><stop offset="1" stop-color="${col(S[k])}" stop-opacity="0"/></radialGradient>`}).join('');
+ const lit=col(S[ss[0]]);
+ return `<svg viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true"><defs>${glows}<linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${lit}" stop-opacity=".28"/><stop offset="1" stop-color="#000" stop-opacity=".6"/></linearGradient></defs>
+ <rect width="400" height="300" fill="#16120f"/><rect y="210" width="400" height="90" fill="url(#${id}f)"/>${ss.map((k,i)=>`<rect width="400" height="300" fill="url(#${id}g${i})" style="mix-blend-mode:screen"/>`).join('')}
+ <rect x="230" y="118" width="80" height="56" rx="3" fill="#0d0b09" opacity=".75"/><rect x="236" y="124" width="68" height="44" fill="${lit}" opacity=".35"/>
+ <ellipse cx="200" cy="255" rx="120" ry="10" fill="#000" opacity=".5"/><rect x="95" y="196" width="210" height="10" rx="2" fill="#120e0b"/><rect x="108" y="206" width="8" height="48" fill="#0e0b08"/><rect x="284" y="206" width="8" height="48" fill="#0e0b08"/>
+ <rect x="150" y="186" width="56" height="10" fill="${lit}" transform="skewX(-30)"/><circle cx="200" cy="40" r="5" fill="#fff" opacity=".9"/></svg>`};
+/* --- eras --- */
+document.getElementById('eras').innerHTML=E.map((e,i)=>`<section class="era band" id="e${e[0]}"><div class="wrap">
+ <h2>${e[0]} — ${e[2]}</h2><p class="sub">${e[3]}</p>
+ <div class="grid"><div><div class="room">${room(e,'r'+i)}<div class="cap">A room lit the ${e[0]} way</div></div>
+ <div class="swatch" style="background:linear-gradient(90deg,${e[4].map(k=>col(S[k])).join(',')})"></div><div class="swlab">The era’s mix of light, most common first. The small bright sheet on the table is white paper under the main light.</div></div>
+ <div>${e[4].map(k=>{const s=S[k];return `<div class="src"><div class="dot" style="background:${s.grad?`linear-gradient(135deg,${s.grad})`:col(s)};box-shadow:0 0 18px 2px ${col(s)}"></div>
+ <div><h3>${s.n}<small>${s.y} · ${kLab(s)}</small></h3><p>${s.t}</p></div>
+ <div class="spec"><canvas data-s="${k}"></canvas></div><div class="nm"><span>380 nm violet</span><span>red 780 nm</span></div></div>`}).join('')}</div></div></div></section>`).join('');
+/* --- draw spectra when visible / resized --- */
+const ro=new ResizeObserver(es=>{for(const en of es){const c=en.target;drawSpec(c,c.dataset.s?S[c.dataset.s]:keys[+c.id.slice(1)][2])}});
+document.querySelectorAll('canvas').forEach(c=>ro.observe(c));
+}
+</script>
+</body>
+</html>
