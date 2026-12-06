@@ -95,8 +95,14 @@ canvas#screen{display:block;width:100%;aspect-ratio:10/9;image-rendering:pixelat
   </label>
   <fieldset>
    <legend>Console</legend>
-   <label class="radio"><input type="radio" name="target" value="gbc" checked><span><b>Game Boy Color</b><span class="sub">In color, 160×96 at 15 pictures a second. Needs a Color or Advance.</span></span></label>
-   <label class="radio"><input type="radio" name="target" value="dmg"><span><b>Game Boy (original)</b><span class="sub">Four shades, 160×72 at 15 pictures a second. Runs on every model.</span></span></label>
+   <label class="radio"><input type="radio" name="target" value="gbc" checked><span><b>Game Boy Color</b><span class="sub">In color, 15 pictures a second (12 full screen). Needs a Color or Advance.</span></span></label>
+   <label class="radio"><input type="radio" name="target" value="dmg"><span><b>Game Boy (original)</b><span class="sub">Four shades at 15 pictures a second. Runs on every model.</span></span></label>
+  </fieldset>
+  <fieldset>
+   <legend>Picture</legend>
+   <label class="radio"><input type="radio" name="fit" value="letterbox" checked><span><b>Letterboxed</b><span class="sub">Black bars above and below, like a widescreen movie. The sharpest picture.</span></span></label>
+   <label class="radio"><input type="radio" name="fit" value="stretch"><span><b>Stretch to fill</b><span class="sub">The whole video on the whole screen, squeezed to fit, so people look a little thin.</span></span></label>
+   <label class="radio"><input type="radio" name="fit" value="zoom"><span><b>Zoom to fill</b><span class="sub">The whole screen at the right proportions; the left and right edges are cut off.</span></span></label>
   </fieldset>
   <fieldset>
    <legend><label for="size">Cartridge size</label></legend>
@@ -144,12 +150,15 @@ canvas#screen{display:block;width:100%;aspect-ratio:10/9;image-rendering:pixelat
 <div class="snack" id="snack" role="status"></div>
 
 <script type="text/plain" id="code-gbc">@@CODE_GBC@@</script>
+<script type="text/plain" id="code-gbc-full">@@CODE_GBC_FULL@@</script>
 <script type="text/plain" id="code-dmg">@@CODE_DMG@@</script>
+<script type="text/plain" id="code-dmg-full">@@CODE_DMG_FULL@@</script>
 
 <script type="text/plain" id="worker-src">
 "use strict";
-const CPU_HZ=4194304,FRAME_DOTS=70224,P=4,BANK=16384,LEVELS=15;
-const PIC_S=P*FRAME_DOTS/CPU_HZ, REFRESH_S=FRAME_DOTS/CPU_HZ;
+const CPU_HZ=4194304,FRAME_DOTS=70224,BANK=16384,LEVELS=15,REFRESH_S=FRAME_DOTS/CPU_HZ;
+// per conversion (setup): refreshes per picture, picture shape
+let P=4,PIC_S=P*REFRESH_S,FULL=false;
 const B4=[[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]].map(r=>r.map(v=>v/16+1/32));
 let S=null, rnd=1;
 function rand(){rnd=(rnd*1103515245+12345)>>>0;return rnd/4294967296}
@@ -188,7 +197,10 @@ class Bytes{constructor(n=1<<16){this.a=new Uint8Array(n);this.n=0}
   get(){return this.a.subarray(0,this.n)}}
 
 // ---- Game Boy Color: 8 palettes per picture (tools/encode_color.py) ----
-const NT=240,NPAL=8,PAL_STEP=3/31,DITHER=.16,ATTR_CAP=64*P;
+const NPAL=8,PAL_STEP=3/31,DITHER=.16,MAX_TILES=240;
+let NT=240,TH=12,TOP_ROW=3,ATTR_CAP=0,KEY_COST=0;
+function gbcSetup(full){FULL=full;P=full?5:4;PIC_S=P*REFRESH_S;TH=full?18:12;NT=20*TH;TOP_ROW=full?0:3;
+  const apv=full?36:40;ATTR_CAP=apv*P-Math.floor(apv/3);KEY_COST=19*NT+(full?3*NT:0)}
 function blurRGB(c,o){for(let y=0;y<8;y++)for(let x=0;x<8;x++)for(let ch=0;ch<3;ch++){let s=0;
   for(let dy=-1;dy<=1;dy++){const yy=Math.min(7,Math.max(0,y+dy));for(let dx=-1;dx<=1;dx++){const xx=Math.min(7,Math.max(0,x+dx));s+=c[(yy*8+xx)*3+ch]}}
   o[(y*8+x)*3+ch]=s/9}}
@@ -198,12 +210,12 @@ function gbcInit(m){
   S.audio=(()=>{let codes=to4bit(m.audio,16384);const pad=new Uint8Array(codes.length+16384*2+1).fill(7);pad.set(codes);
     const len=(codes.length+32768)&~1,b=new Uint8Array(len/2);for(let i=0;i<b.length;i++)b[i]=pad[2*i]<<4|pad[2*i+1];return b})();
   const abanks=Math.ceil(S.audio.length/BANK),space=m.romMB*1048576-BANK*(1+abanks);
-  const budget=(space*.965-nkeys*19*NT)/m.npics;
+  const budget=(space*.97-nkeys*KEY_COST)/m.npics;
   if(budget<350)throw new Error("This video is too long for a "+m.romMB+" MB cartridge. Choose a bigger size or a shorter clip.");
-  Object.assign(S,{pals,idx:new Uint8Array(NT*64),attr:new Uint8Array(NT),mapAttr:[new Uint8Array(NT),new Uint8Array(NT)],
+  Object.assign(S,{pals,idx:new Uint8Array(NT*64),attr:new Uint8Array(NT),mapAttr:[new Uint8Array(NT),new Uint8Array(NT)],realMap:[new Uint8Array(NT),new Uint8Array(NT)],unsent:new Uint8Array(NT),
     credit:0,prev:null,records:[],interval,nkeys,abanks,budget,T:new Float32Array(NT*192),Tb:new Float32Array(NT*192)})}
 function prepRGB(rgba){const {lo,hi}=S,T=S.T,r=Math.max(hi-lo,1);
-  for(let ty=0;ty<12;ty++)for(let tx=0;tx<20;tx++){const t=ty*20+tx;for(let y=0;y<8;y++)for(let x=0;x<8;x++){
+  for(let ty=0;ty<TH;ty++)for(let tx=0;tx<20;tx++){const t=ty*20+tx;for(let y=0;y<8;y++)for(let x=0;x<8;x++){
     const i=((ty*8+y)*160+tx*8+x)*4,R=rgba[i],G=rgba[i+1],B=rgba[i+2],Y=R*.3+G*.59+B*.11,o=(t*64+y*8+x)*3;
     for(const [k,v] of [[0,R],[1,G],[2,B]]){let f=Y+(v-Y)*1.25;f=Math.min(1,Math.max(0,(f-lo)/r));T[o+k]=Math.pow(f,.85)}}}}
 function fitPalettes(cut){
@@ -221,7 +233,7 @@ function fitPalettes(cut){
           cnt[bc]++;sum[bc*3]+=T[o];sum[bc*3+1]+=T[o+1];sum[bc*3+2]+=T[o+2]}
         for(let q=0;q<4;q++)for(let ch=0;ch<3;ch++)c[q*3+ch]=cnt[q]?sum[q*3+ch]/cnt[q]:T[px(Math.floor(rand()*npx))*3+ch]}
       pals.set(c,p*12)}
-    for(let ch=0;ch<3;ch++){pals[ch]=0;pals[9+ch]=1}}
+    if(!FULL)for(let ch=0;ch<3;ch++){pals[ch]=0;pals[9+ch]=1}}   // palette 0: black (the bars) and white (the time bar)
   for(let i=0;i<pals.length;i++){let v=pals[i];if(!cut)v=old[i]+Math.min(PAL_STEP,Math.max(-PAL_STEP,v-old[i]));pals[i]=Math.round(Math.min(1,Math.max(0,v))*31)/31}
   S.pals=pals}
 function gbcFrame(k,rgba){
@@ -241,12 +253,15 @@ function gbcFrame(k,rgba){
       blurRGB(tmp,bl);let s=0;for(let i=0;i<192;i++){const v=bl[i]-tb[i];s+=v*v}errs[t*NPAL+p]=s;if(s<be){be=s;best[t]=p}}
     gain[t]=errCur[t]-be}
   S.credit=Math.min(S.credit+S.budget,3*16*NT);
-  if(key){S.mapAttr=[new Uint8Array(NT).fill(255),new Uint8Array(NT).fill(255)];gain.fill(Infinity);S.credit=Math.max(S.credit,0)}
+  // restart point: every tile (full screen: the top half now, the rest next picture)
+  if(key){S.mapAttr=[new Uint8Array(NT).fill(255),new Uint8Array(NT).fill(255)];gain.fill(Infinity,0,FULL?NT/2:NT);S.credit=Math.max(S.credit,0)}
+  else if(FULL&&k%S.interval==1)for(let t=0;t<NT;t++)if(S.unsent[t])gain[t]=Infinity;
   const ma=S.mapAttr[side],attr=S.attr,changed=new Set();for(let t=0;t<NT;t++)if(attr[t]!=ma[t])changed.add(t);
-  let newAttr=0,spend=96+3*changed.size;const sent=new Uint8Array(NT);let nsent=0;
+  const most=FULL&&k%S.interval<2?NT/2:MAX_TILES;
+  let newAttr=0,spend=1+64+2+NT/8+3*changed.size;const sent=new Uint8Array(NT);let nsent=0;
   const order=Array.from({length:NT},(_,i)=>i).sort((a,b)=>gain[b]-gain[a]);
   for(const i of order){
-    if(gain[i]<=.15||nsent>=NT)break;
+    if(gain[i]<=.15||nsent>=most)break;
     if(gain[i]==Infinity){attr[i]=best[i];S.idx.set(allp.subarray((i*NPAL+best[i])*64,(i*NPAL+best[i])*64+64),i*64);sent[i]=1;nsent++;continue}
     let p=best[i],extra=0;
     if(p!=attr[i]){const needs=p!=ma[i]&&!changed.has(i);
@@ -255,17 +270,21 @@ function gbcFrame(k,rgba){
     spend+=16+extra;
     if(p!=attr[i]){newAttr++;attr[i]=p;if(p!=ma[i])changed.add(i);else changed.delete(i)}
     S.idx.set(allp.subarray((i*NPAL+p)*64,(i*NPAL+p)*64+64),i*64);sent[i]=1;nsent++}
-  const ent=[];for(let t=0;t<NT;t++)if(attr[t]!=ma[t])ent.push(t);
-  S.mapAttr[side]=Uint8Array.from(attr);
+  let ent=[];for(let t=0;t<NT;t++)if(attr[t]!=ma[t])ent.push(t);
+  const rm=S.realMap[side];let deferred=[];
+  if(ent.length>ATTR_CAP){   // restart points: real changes first, then the tiles sent now; the rest go later
+    ent.sort((a,b)=>((attr[a]==rm[a])-(attr[b]==rm[b]))||(!sent[a]-!sent[b])||a-b);deferred=ent.slice(ATTR_CAP);ent=ent.slice(0,ATTR_CAP)}
+  S.mapAttr[side]=Uint8Array.from(attr);for(const t of deferred)S.mapAttr[side][t]=255;for(const t of ent)rm[t]=attr[t];
+  if(key)for(let t=0;t<NT;t++)S.unsent[t]=!sent[t];
   const r=new Bytes(8192);r.push(0);
   for(let i=0;i<NPAL*4;i++){const R=Math.round(pals[i*3]*31),G=Math.round(pals[i*3+1]*31),B=Math.round(pals[i*3+2]*31),v=R|G<<5|B<<10;r.push(v&255,v>>8)}
-  r.push(ent.length);
-  for(const t of ent){const a=(side?0x9C00:0x9800)+(3+Math.floor(t/20))*32+t%20;r.push(a&255,a>>8,attr[t]|side<<3)}
-  for(let g=0;g<30;g++){let b=0;for(let j=0;j<8;j++)if(sent[g*8+j])b|=128>>j;r.push(b);
+  r.push(ent.length&255,ent.length>>8);
+  for(const t of ent){const a=(side?0x9C00:0x9800)+(TOP_ROW+Math.floor(t/20))*32+t%20;r.push(a&255,a>>8,attr[t]|side<<3)}
+  for(let g=0;g<NT/8;g++){let b=0;for(let j=0;j<8;j++)if(sent[g*8+j])b|=128>>j;r.push(b);
     for(let j=0;j<8;j++)if(sent[g*8+j])r.add(tileBytes(S.idx.subarray((g*8+j)*64,(g*8+j)*64+64)))}
-  const rec=r.get().slice();S.credit-=rec.length-(key?19*NT:0);S.records.push(rec)}
+  const rec=r.get().slice();S.credit-=rec.length-(key?KEY_COST:0);S.records.push(rec)}
 function gbcPreview(){const o=new Uint8ClampedArray(160*144*4);for(let i=3;i<o.length;i+=4)o[i]=255;const pals=S.pals;
-  for(let t=0;t<NT;t++)for(let q=0;q<64;q++){const c=S.attr[t]*12+S.idx[t*64+q]*3,x=(t%20)*8+(q&7),y=24+Math.floor(t/20)*8+(q>>3),i=(y*160+x)*4;
+  for(let t=0;t<NT;t++)for(let q=0;q<64;q++){const c=S.attr[t]*12+S.idx[t*64+q]*3,x=(t%20)*8+(q&7),y=TOP_ROW*8+Math.floor(t/20)*8+(q>>3),i=(y*160+x)*4;
     o[i]=pals[c]*255;o[i+1]=pals[c+1]*255;o[i+2]=pals[c+2]*255}return o}
 function gbcFinish(){
   const off=[],vid=new Bytes(1<<20);
@@ -278,44 +297,53 @@ function gbcFinish(){
   return {data,index:indexBlock(vbank,ent,S.records.length*PIC_S,S.interval)}}
 
 // ---- original Game Boy: grey tiles into two VRAM buffers (tools/encode_dmg.py) ----
-const DT=180,LINES=154,DMG_RATE=Math.round(LINES*CPU_HZ/FRAME_DOTS),BUF=[0x8C30,0x8010];
+const LINES=154,DMG_RATE=Math.round(LINES*CPU_HZ/FRAME_DOTS),BUF=[0x8C30,0x8010],TILE_VRAM=0x8180,PER_REFRESH=72;
+let DT=180,DH=72;
+function dmgSetup(full){FULL=full;P=4;PIC_S=P*REFRESH_S;DH=full?144:72;DT=20*DH/8}
 function blurG(t,o){for(let y=0;y<8;y++)for(let x=0;x<8;x++){let s=0;for(let dy=-1;dy<=1;dy++){const yy=Math.min(7,Math.max(0,y+dy));for(let dx=-1;dx<=1;dx++)s+=t[yy*8+Math.min(7,Math.max(0,x+dx))]}o[y*8+x]=s/9}}
 function dmgInit(m){
-  const interval=keyInterval(m.npics),nkeys=Math.ceil(m.npics/interval),nrec=(m.npics+1)*P;
-  let codes=to4bit(m.audio,DMG_RATE);const all=new Uint8Array(nrec*LINES).fill(7);all.set(codes.subarray(0,Math.max(0,nrec*LINES-P*LINES)),P*LINES);
+  // full screen: one copy of the picture, a queue of tile writes, sound 2 refreshes late (else a period)
+  const interval=keyInterval(m.npics),nkeys=Math.ceil(m.npics/interval),nrec=(m.npics+(FULL?3:1))*P,delay=FULL?2:P;
+  let codes=to4bit(m.audio,DMG_RATE);const all=new Uint8Array(nrec*LINES).fill(7);all.set(codes.subarray(0,Math.max(0,nrec*LINES-delay*LINES)),delay*LINES);
   const nr=new Uint8Array(all.length);for(let i=0;i<all.length;i++)nr[i]=nr50(all[i]);
-  const space=m.romMB*1048576-BANK-nrec*(2+LINES),budget=(space*.95-nkeys*2*18*DT)/m.npics;
+  const space=m.romMB*1048576-BANK-nrec*(2+LINES),budget=(space*.95-nkeys*(FULL?1:2)*18*DT)/m.npics;
   if(budget<18*6)throw new Error("This video is too long for a "+m.romMB+" MB cartridge. Choose a bigger size or a shorter clip.");
-  Object.assign(S,{nr,interval,nkeys,budget,credit:0,bufs:[new Uint8Array(DT*64),new Uint8Array(DT*64)],pics:[],shown:new Uint8Array(DT*64)})}
+  const one=new Uint8Array(DT*64);
+  Object.assign(S,{nr,interval,nkeys,budget,credit:0,queue:0,bufs:FULL?[one,one]:[one,new Uint8Array(DT*64)],pics:[],shown:one})}
 function dmgFrame(k,rgba){
   const {lo,hi}=S,r=Math.max(hi-lo,1),tgt=new Uint8Array(DT*64);
-  for(let y=0;y<72;y++)for(let x=0;x<160;x++){const i=(y*160+x)*4,g=rgba[i]*.299+rgba[i+1]*.587+rgba[i+2]*.114;
+  for(let y=0;y<DH;y++)for(let x=0;x<160;x++){const i=(y*160+x)*4,g=rgba[i]*.299+rgba[i+1]*.587+rgba[i+2]*.114;
     const v=Math.pow(Math.min(1,Math.max(0,(g-lo)/r)),.85)*3,b=Math.floor(v);
     tgt[((y>>3)*20+(x>>3))*64+(y&7)*8+(x&7)]=Math.min(3,b+(v-b>B4[y&3][x&3]?1:0))}
   const ref=S.bufs[k%2],err=new Float64Array(DT),a=new Float32Array(64),b=new Float32Array(64);
   for(let t=0;t<DT;t++){blurG(tgt.subarray(t*64,t*64+64),a);blurG(ref.subarray(t*64,t*64+64),b);let e=0,n=0;
     for(let q=0;q<64;q++){e+=(a[q]-b[q])**2;n+=tgt[t*64+q]!=ref[t*64+q]}err[t]=e+.03*n}
   S.credit=Math.min(S.credit+S.budget,18*DT*2.5);
-  let pick;
-  if(k%S.interval<2){pick=Array.from({length:DT},(_,i)=>i);S.credit=Math.max(S.credit,0)+18*DT}
-  else{const n=Math.min(DT,Math.floor(Math.max(S.credit,0)/18));pick=Array.from({length:DT},(_,i)=>i).sort((x,y)=>err[y]-err[x]).slice(0,n).filter(i=>err[i]>.4).sort((x,y)=>x-y)}
+  let pick;const per=P*PER_REFRESH;
+  if(k%S.interval<(FULL?1:2)){pick=Array.from({length:DT},(_,i)=>i);S.credit=Math.max(S.credit,0)+18*DT}
+  else{const n=Math.max(0,Math.min(FULL?per-S.queue:DT,Math.floor(Math.max(S.credit,0)/18)));
+    pick=Array.from({length:DT},(_,i)=>i).sort((x,y)=>err[y]-err[x]).slice(0,n).filter(i=>err[i]>.4).sort((x,y)=>x-y)}
   const writes=[];
-  for(const t of pick){ref.set(tgt.subarray(t*64,t*64+64),t*64);writes.push([BUF[k%2]+16*t,tileBytes(tgt.subarray(t*64,t*64+64))])}
-  S.credit-=18*writes.length;S.pics.push(writes);S.shown=ref}
+  for(const t of pick){ref.set(tgt.subarray(t*64,t*64+64),t*64);writes.push([(FULL?TILE_VRAM:BUF[k%2])+16*t,tileBytes(tgt.subarray(t*64,t*64+64))])}
+  S.credit-=18*writes.length;S.queue=Math.max(0,S.queue+writes.length-per);S.pics.push(writes);S.shown=ref}
 function dmgPreview(){const o=new Uint8ClampedArray(160*144*4),pal=[[15,56,15],[48,98,48],[139,172,15],[155,188,15]];
   for(let i=0;i<160*144;i++){o[i*4]=15;o[i*4+1]=56;o[i*4+2]=15;o[i*4+3]=255}
-  for(let t=0;t<DT;t++)for(let q=0;q<64;q++){const c=pal[S.shown[t*64+q]],x=(t%20)*8+(q&7),y=36+Math.floor(t/20)*8+(q>>3),i=(y*160+x)*4;o[i]=c[0];o[i+1]=c[1];o[i+2]=c[2]}return o}
+  for(let t=0;t<DT;t++)for(let q=0;q<64;q++){const c=pal[S.shown[t*64+q]],x=(t%20)*8+(q&7),y=(FULL?0:36)+Math.floor(t/20)*8+(q>>3),i=(y*160+x)*4;o[i]=c[0];o[i+1]=c[1];o[i+2]=c[2]}return o}
 function dmgFinish(){
-  const out=new Bytes(1<<20),off=[],pics=S.pics.concat([[]]);
-  for(let k=0;k<pics.length;k++)for(let j=0;j<P;j++){const rr=k*P+j,chunk=pics[k].slice(j*72,(j+1)*72);
-    const len=2+LINES+18*chunk.length,room=BANK-out.n%BANK;
-    if(len+1>room){out.push(2);out.add(new Uint8Array(room-1).fill(255))}
-    off.push(out.n);out.push(j==0&&k>0?1:0,chunk.length);out.add(S.nr.subarray(rr*LINES,(rr+1)*LINES));
-    for(const [ad,d] of chunk){out.push(ad&255,ad>>8);out.add(d)}}
+  // one record per refresh; after the last tile 2 spare bytes (the player reads a next address)
+  const out=new Bytes(1<<20),off=[],pics=S.pics.concat(FULL?[[],[]]:[[]]);let queue=[];
+  for(let k=0;k<pics.length;k++){if(FULL)queue=queue.concat(pics[k]);
+    for(let j=0;j<P;j++){const rr=k*P+j;let chunk;
+      if(FULL){chunk=queue.slice(0,PER_REFRESH);queue=queue.slice(PER_REFRESH)}else chunk=pics[k].slice(j*PER_REFRESH,(j+1)*PER_REFRESH);
+      const len=2+LINES+18*chunk.length+(chunk.length?2:0),room=BANK-out.n%BANK;
+      if(len+1>room){out.push(2);out.add(new Uint8Array(room-1).fill(255))}
+      off.push(out.n);out.push(!FULL&&j==0&&k>0?1:0,chunk.length);out.add(S.nr.subarray(rr*LINES,(rr+1)*LINES));
+      for(const [ad,d] of chunk){out.push(ad&255,ad>>8);out.add(d)}
+      if(chunk.length)out.push(0,0)}}
   out.push(4);
   const ent=[];
   for(let k=0;k<S.pics.length;k+=S.interval){const o=off[k*P],b=Math.floor(o/BANK),ad=o%BANK;
-    ent.push([(1+b)&255,(1+b)>>8,ad&255,0x40|ad>>8,k%2==0?0x91:0x89,0,0,0,0,...timeBytes(k*PIC_S)])}
+    ent.push([(1+b)&255,(1+b)>>8,ad&255,0x40|ad>>8,FULL?0x93:k%2==0?0x91:0x89,0,0,0,0,...timeBytes(k*PIC_S)])}
   return {data:out.get(),index:indexBlock(1,ent,S.pics.length*PIC_S,S.interval*P)}}
 
 function indexBlock(vb,ent,total,interval){const o=new Uint8Array(16+16*ent.length),m=Math.min(99,Math.floor(total/60)),s=Math.floor(total)%60;
@@ -331,7 +359,8 @@ function buildRom(code,{data,index}){
   return rom}
 
 onmessage=e=>{const m=e.data;try{
-  if(m.type=="start"){S={target:m.target,lo:m.lo,hi:m.hi,code:m.code,npics:m.npics};rnd=1;(m.target=="gbc"?gbcInit:dmgInit)(m);postMessage({type:"ready",budget:S.budget})}
+  if(m.type=="start"){S={target:m.target,lo:m.lo,hi:m.hi,code:m.code,npics:m.npics};rnd=1;
+    (m.target=="gbc"?gbcSetup:dmgSetup)(m.fit!="letterbox");(m.target=="gbc"?gbcInit:dmgInit)(m);postMessage({type:"ready",budget:S.budget})}
   else if(m.type=="frame"){(S.target=="gbc"?gbcFrame:dmgFrame)(m.k,m.rgba);
     postMessage({type:"ack",k:m.k,preview:m.k%3==0?(S.target=="gbc"?gbcPreview:dmgPreview)():null})}
   else if(m.type=="finish"){const parts=(S.target=="gbc"?gbcFinish:dmgFinish)();const rom=buildRom(S.code,parts);
@@ -342,7 +371,7 @@ onmessage=e=>{const m=e.data;try{
 <script>
 {
 const $=id=>document.getElementById(id);
-const CPU_HZ=4194304,FRAME_DOTS=70224,P=4,PIC_S=P*FRAME_DOTS/CPU_HZ;
+const CPU_HZ=4194304,FRAME_DOTS=70224;
 const RATE={gbc:16384,dmg:Math.round(154*CPU_HZ/FRAME_DOTS)};
 const fileIn=$("file"),drop=$("drop"),go=$("go"),stop=$("stop"),save=$("save"),bar=$("bar"),msg=$("msg"),stats=$("stats"),sizeSel=$("size"),scr=$("screen").getContext("2d");
 let file=null,video=null,duration=0,romOut=null,romName="",running=false,cancel=false,worker=null;
@@ -352,16 +381,21 @@ function snack(t){const s=$("snack");s.textContent=t;s.classList.add("on");clear
 function setBar(f){bar.classList.toggle("indet",f==null);bar.querySelector("i").style.width=f==null?"":(f*100).toFixed(1)+"%"}
 function mmss(s){s=Math.max(0,Math.round(s));return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}
 function target(){return document.querySelector("input[name=target]:checked").value}
+function fitMode(){return document.querySelector("input[name=fit]:checked").value}
+// refreshes per picture and picture height for a console and picture shape
+function shape(t,f){const full=f!="letterbox",P=t=="gbc"&&full?5:4;
+  return {full,P,PIC_S:P*FRAME_DOTS/CPU_HZ,H:full?144:t=="gbc"?96:72,tiles:full?360:t=="gbc"?240:180}}
 function b64(id){const s=atob($(id).textContent.trim());const a=new Uint8Array(s.length);for(let i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return a}
 
-// size: bytes per second each console needs for a good picture
-function fit(t,mb){const sec=duration,np=Math.floor(sec/PIC_S);
+// size: bytes per picture a cartridge leaves, and what a good / a rough picture needs
+function fit(t,mb){const {P,PIC_S}=shape(t,fitMode()),sec=duration,np=Math.floor(sec/PIC_S);
   if(t=="gbc"){const ab=Math.ceil((sec*8192+16384)/16384);return (mb*1048576-16384*(1+ab))*.965/np}
-  return (mb*1048576-16384-(np+1)*P*156)*.95/np}
-function pickSize(){const t=target(),chosen=+sizeSel.value,good=t=="gbc"?1500:700,min=t=="gbc"?700:300;
+  return (mb*1048576-16384-(np+3)*P*156)*.95/np}
+function need(t){const n=shape(t,fitMode()).tiles;return t=="gbc"?{good:1500*n/240,min:700*n/240}:{good:700*n/180,min:300*n/180}}
+function pickSize(){const t=target(),chosen=+sizeSel.value,{good}=need(t);
   if(chosen)return chosen;for(const mb of [1,2,4,8])if(fit(t,mb)>=good)return mb;return 8}
-function updateHint(){if(!duration)return;const t=target(),mb=pickSize(),f=fit(t,mb),min=t=="gbc"?700:300;
-  const q=f>=(t=="gbc"?1500:700)?"good":f>=min?"rough":"too long";
+function updateHint(){if(!duration)return;const t=target(),mb=pickSize(),f=fit(t,mb),{good,min}=need(t);
+  const q=f>=good?"good":f>=min?"rough":"too long";
   $("sizehint").textContent=q=="too long"?`${mmss(duration)} of video is too long for ${mb} MB${+sizeSel.value?"; choose a bigger size":""}. Trim it to about ${mmss(duration*f/min)}.`
     :`${mb} MB cartridge${+sizeSel.value?"":" (picked for you)"}: ${q} picture for ${mmss(duration)} of video.`;
   go.disabled=running||q=="too long"}
@@ -388,12 +422,12 @@ fileIn.onchange=()=>fileIn.files[0]&&loadFile(fileIn.files[0]);
 ["dragenter","dragover"].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add("over")}));
 ["dragleave","drop"].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove("over")}));
 drop.addEventListener("drop",e=>{const f=e.dataTransfer.files[0];if(f)loadFile(f)});
-document.querySelectorAll("input[name=target]").forEach(r=>r.onchange=updateHint);sizeSel.onchange=updateHint;
+document.querySelectorAll("input[name=target],input[name=fit]").forEach(r=>r.onchange=updateHint);sizeSel.onchange=updateHint;
 
 function seek(t){return new Promise(ok=>{let tm;const h=()=>{clearTimeout(tm);video.removeEventListener("seeked",h);ok()};video.addEventListener("seeked",h);tm=setTimeout(h,4000);video.currentTime=Math.min(t,duration-.01)})}
 const cv=document.createElement("canvas"),cx=cv.getContext("2d",{willReadFrequently:true});
-function grab(w,h){cv.width=w;cv.height=h;cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality="high";
-  const vw=video.videoWidth,vh=video.videoHeight,sc=Math.max(w/vw,h/vh),sw=w/sc,sh=h/sc;
+function grab(w,h,stretch){cv.width=w;cv.height=h;cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality="high";
+  const vw=video.videoWidth,vh=video.videoHeight,sc=Math.max(w/vw,h/vh),sw=stretch?vw:w/sc,sh=stretch?vh:h/sc;
   cx.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,w,h);
   const d=cx.getImageData(0,0,w,h).data,o=new Uint8ClampedArray(d.length);
   for(let y=0;y<h;y++)for(let x=0;x<w;x++)for(let c=0;c<3;c++){let s=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
@@ -416,7 +450,7 @@ function pctl(a,q){const s=Float32Array.from(a).sort(),i=(s.length-1)*q/100,l=Ma
 
 go.onclick=async()=>{
   if(!file||running)return;
-  const t=target(),mb=pickSize(),npics=Math.floor(duration/PIC_S),W=160,H=t=="gbc"?96:72;
+  const t=target(),fm=fitMode(),{full,PIC_S,H}=shape(t,fm),mb=pickSize(),npics=Math.floor(duration/PIC_S),W=160,str=fm=="stretch";
   running=true;cancel=false;go.disabled=true;stop.hidden=false;save.hidden=true;stats.hidden=true;romOut=null;
   $("screenlbl").textContent=t=="gbc"?"GAME BOY COLOR":"DOT MATRIX WITH STEREO SOUND";
   const t0=performance.now();
@@ -425,18 +459,18 @@ go.onclick=async()=>{
     const audio=await readAudio(RATE[t]);if(cancel)throw 0;
     msg.textContent="Measuring brightness…";
     const lum=[];const n=Math.min(60,Math.max(8,Math.floor(npics/7)));
-    for(let i=0;i<n;i++){await seek((i+.5)*duration/n);const im=grab(W,H);
+    for(let i=0;i<n;i++){await seek((i+.5)*duration/n);const im=grab(W,H,str);
       for(let j=0;j<im.length;j+=16)lum.push(t=="gbc"?im[j]*.3+im[j+1]*.59+im[j+2]*.11:im[j]*.299+im[j+1]*.587+im[j+2]*.114);if(cancel)throw 0}
     const lo=pctl(lum,1),hi=pctl(lum,99.5);
     worker=new Worker(URL.createObjectURL(new Blob([$("worker-src").textContent],{type:"text/javascript"})));
     let acked=-1,fail=null,done=null;
     worker.onmessage=e=>{const m=e.data;if(m.type=="ack"){acked=m.k;if(m.preview)scr.putImageData(new ImageData(m.preview,160,144),0,0)}
       else if(m.type=="error")fail=m.msg;else if(m.type=="done")done=m};
-    worker.postMessage({type:"start",target:t,romMB:mb,npics,lo,hi,audio,code:b64(t=="gbc"?"code-gbc":"code-dmg")},[audio.buffer]);
+    worker.postMessage({type:"start",target:t,fit:fm,romMB:mb,npics,lo,hi,audio,code:b64((t=="gbc"?"code-gbc":"code-dmg")+(full?"-full":""))},[audio.buffer]);
     msg.textContent="Converting the sound…";
     const wait=c=>new Promise(ok=>{const f=()=>{if(fail||cancel||c())ok();else setTimeout(f,15)};f()});
     for(let k=0;k<npics;k++){
-      await seek(k*PIC_S+.02);const im=grab(W,H);
+      await seek(k*PIC_S+.02);const im=grab(W,H,str);
       await wait(()=>acked>=k-4);if(fail)throw new Error(fail);if(cancel)throw 0;
       worker.postMessage({type:"frame",k,rgba:im},[im.buffer]);
       if(k%5==0){const el=(performance.now()-t0)/1000,f=(k+1)/npics;setBar(f);
@@ -446,7 +480,7 @@ go.onclick=async()=>{
     worker.postMessage({type:"finish"});await wait(()=>done);if(fail)throw new Error(fail);if(cancel)throw 0;
     romOut=done.rom;romName=(file.name.replace(/\.[^.]*$/,"").replace(/[^\w\- ]+/g,"").trim()||"video")+(t=="gbc"?".gbc":".gb");
     setBar(1);msg.textContent="Done. Download the ROM below.";
-    const rows=[["File",romName],["Cartridge",`${romOut.length/1048576} MB, MBC5`],["Length",mmss(npics*PIC_S)],["Picture",t=="gbc"?"160×96, 8 palettes, 15 fps":"160×72, 4 shades, 15 fps"],["Sound",`${RATE[t]} Hz, 4-bit`],["Skip points",`${done.keys}, every ~5 s`],["Took",mmss((performance.now()-t0)/1000)]];
+    const rows=[["File",romName],["Cartridge",`${romOut.length/1048576} MB, MBC5`],["Length",mmss(npics*PIC_S)],["Picture",`160×${H}${full?(str?", stretched":", zoomed"):""}, ${t=="gbc"?"8 palettes":"4 shades"}, ${Math.round(1/PIC_S)} fps`],["Sound",`${RATE[t]} Hz, 4-bit`],["Skip points",`${done.keys}, every ~5 s`],["Took",mmss((performance.now()-t0)/1000)]];
     stats.replaceChildren(...rows.flatMap(([a,b])=>{const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=a;dd.textContent=b;return [dt,dd]}));
     stats.hidden=false;save.hidden=false;save.focus();
   }catch(e){setBar(0);msg.textContent=e?e.message:"Cancelled.";if(e)snack(e.message)}

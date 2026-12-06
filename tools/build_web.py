@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Make web/index.html (the in-browser converter) from web/template.html.
 
-usage: build_web.py COLOR_ROM DMG_ROM
+usage: build_web.py COLOR_ROM COLOR_FULL_ROM DMG_ROM DMG_FULL_ROM
 
 Embeds bank 0 (the player code) of a built Game Boy Color ROM and of a built
-original Game Boy ROM. The page writes the restart-point index at $3800, the
+original Game Boy ROM, letterboxed and full screen (--fit stretch or zoom). The page writes the restart-point index at $3800, the
 ROM size and the checksums itself, so any build of each player will do.
 """
 import base64
@@ -22,6 +22,7 @@ def bank0(path):
 
 
 page = open(os.path.join(web, "template.html")).read()
-page = page.replace("@@CODE_GBC@@", bank0(sys.argv[1])).replace("@@CODE_DMG@@", bank0(sys.argv[2]))
+for key, path in zip(["GBC", "GBC_FULL", "DMG", "DMG_FULL"], sys.argv[1:5]):
+    page = page.replace(f"@@CODE_{key}@@", bank0(path))
 open(os.path.join(web, "index.html"), "w").write(page)
 print("wrote web/index.html")

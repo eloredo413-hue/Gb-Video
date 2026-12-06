@@ -12,6 +12,13 @@
 ; * Buttons, read in VBlank: Start or A pauses, B starts over, Left/Right
 ;   skip about 5 s, Up/Down 30 s, Select shows the time bar. Skipping jumps
 ;   to a restart point (two whole pictures in a row), listed at $3800.
+; * FULL (the encoder's stretch and zoom modes): the picture is the whole
+;   160x144 screen, 360 tiles at $8180-$97FF. There is room for only one
+;   copy, so tiles change on screen as they arrive (a big change draws in
+;   from top to bottom over a few refreshes). 360 tiles are more than one
+;   addressing mode reaches: in the HBlank of line 71 the loop switches LCDC
+;   bit 4, so the bottom half takes its tiles in $8800 mode. The time bar is
+;   made of sprites (src/osd_sprite.inc).
 ; Data: one record per refresh, see tools/encode_dmg.py.
 
 INCLUDE "config.inc"
@@ -23,6 +30,7 @@ DEF rSCY   EQU $FF42
 DEF rSCX   EQU $FF43
 DEF rLY    EQU $FF44
 DEF rBGP   EQU $FF47
+DEF rOBP0  EQU $FF48
 DEF rP1    EQU $FF00
 DEF rIF    EQU $FF0F
 DEF rIE    EQU $FFFF
@@ -38,7 +46,18 @@ DEF rNR51  EQU $FF25
 DEF rNR52  EQU $FF26
 DEF rWAVE  EQU $FF30
 
+IF DEF(FULL)
+DEF LCDC_TOP EQU %10010011     ; on, BG map $9800, tiles at $8000, sprites, BG on
+DEF LCDC_BOT EQU %10000011     ; the same with tiles in $8800 mode (lines 72..143)
+DEF LCDC_A EQU LCDC_TOP
+DEF TILE_VRAM EQU $8180
+DEF wGlyphs EQU $C100
+DEF wRows EQU $C110
+DEF SCROLL_Y EQU 0
+ELSE
 DEF LCDC_A EQU %10010001       ; on, BG map $9800, tiles at $8000, BG on
+DEF SCROLL_Y EQU -4
+ENDC
 DEF TOP_ROW EQU 4              ; picture in map rows 4..12; SCY = -4 centres it
 DEF BUF_B   EQU $8C30          ; buffer B's first tile
 DEF BLACK_A EQU 0              ; all-zero tiles (colour 0 = black)
@@ -86,7 +105,10 @@ hOsdTimer: db
 hOsdShown: db
 hOsdSec: db
 hPressed: db
-hNoSwap: db                    ; 1 = after a skip: the first record's swap would show garbage
+hNoSwap: db
+hLcdc2:  db                    ; LCDC for the second line of each pair (FULL)
+hOsdStep: db                   ; half tile being redrawn (FULL), OSD_IDLE = idle
+hTmp:    db                    ; 1 = after a skip: the first record's swap would show garbage
 hEnd:
 
 SECTION "Header", ROM0[$100]
@@ -121,11 +143,18 @@ MACRO COPY8                    ; hl = source, de = VRAM (inside one tile)
     ENDR
 ENDM
 
-MACRO WAIT_GE                  ; until scanline \1 or later (a late start just samples at once)
-.w\@
+MACRO WAIT_GE                  ; until scanline \1 or later (a late start just samples at once);
+.w\@                            ; \2 = cycles to wait more when on time
     ldh a, [rLY]
+    cp 144
+    jr c, .late\@                ; already past line 153
     cp \1
     jr c, .w\@
+    IF _NARG > 1
+    jr nz, .late\@
+    DELAY \2
+    ENDC
+.late\@
 ENDM
 
 MACRO WAIT_LY                  ; \1 = scanline
@@ -166,7 +195,7 @@ Start:
     xor a
     ldh [rLCDC], a
     ldh [rSCX], a
-    ld a, -4
+    ld a, SCROLL_Y
     ldh [rSCY], a
     ld a, %00011011            ; colour 0 black ... colour 3 white
     ldh [rBGP], a
@@ -208,6 +237,40 @@ Start:
     ld [hl+], a
     bit 5, h                    ; until $A000
     jr z, .clear
+    IF DEF(FULL)
+    ld hl, $9800                ; one map, 18 rows of picture
+    ld de, FullMap
+    ld b, 18
+.mrow
+    ld c, 20
+.mcol
+    ld a, [de]
+    inc de
+    ld [hl+], a
+    dec c
+    jr nz, .mcol
+    ld a, l
+    add 12
+    ld l, a
+    jr nc, .mnc
+    inc h
+.mnc
+    dec b
+    jr nz, .mrow
+    ld hl, $FE00                ; no sprites until the time bar
+    ld c, 160
+    xor a
+.oam
+    ld [hl+], a
+    dec c
+    jr nz, .oam
+    ld a, %00001100             ; sprites: colour 1 black, colours 2 and 3 white
+    ldh [rOBP0], a
+    ld a, OSD_IDLE
+    ldh [hOsdStep], a
+    ld a, LCDC_TOP
+    ldh [hLcdc2], a
+    ELSE
     ld hl, $9800
     ld de, MapA
     call DrawMap
@@ -223,6 +286,7 @@ Start:
     ld [hl+], a
     dec c
     jr nz, .font
+    ENDC
 
     ld a, [VideoBank + 1]
     ldh [hBankHi], a
@@ -238,6 +302,11 @@ Start:
 
 ; ---- one screen refresh per loop, starting at scanline 144 ----
 Refresh:
+    IF DEF(FULL)
+    ld a, LCDC_TOP              ; top half: $8000 tiles
+    ldh [rLCDC], a
+    ldh [hLcdc2], a
+    ENDC
     ldh a, [hPaused]
     or a
     jr z, Record
@@ -282,9 +351,10 @@ Record:
     ; the buttons are handled in the gaps between samples, a step per line
     ; (a step that runs long only delays the next sample a little)
     FOR LINE, 145, 153
-    WAIT_GE LINE
     IF LINE > 149
-    DELAY 52
+    WAIT_GE LINE, 52
+    ELSE
+    WAIT_GE LINE
     ENDC
     SAMPLE
     IF LINE <= 149
@@ -301,6 +371,10 @@ Record:
     call CtlClock
     ELIF LINE == 148
     call UpdateOsd              ; may run into 149: only when the time bar changes
+    ELIF LINE == 149
+    IF DEF(FULL)
+    call OsdStep                ; a sprite tile: runs to about line 152
+    ENDC
     ENDC
     pop hl
     pop de
@@ -320,22 +394,46 @@ Record:
     WAIT_HBLANK
     SAMPLE
     COPY8
-    WAIT_HBLANK
-    SAMPLE
-    COPY8
+    ; the first line of a pair has time to spare: the bookkeeping goes here
+    IF DEF(FULL)
+    ldh a, [hPairs]             ; lines 70 and 71: switch tile modes after line 71
+    cp 72 - 35
+    jr nz, .same
+    ld a, LCDC_BOT
+    ldh [hLcdc2], a
+.same
+    ENDC
     ldh a, [hK]
     dec a
     ldh [hK], a
-    jr z, .pairDone
-    ld a, [hl+]
+    WAIT_HBLANK
+    IF DEF(FULL)
+    ldh a, [hLcdc2]
+    ldh [rLCDC], a
+    ENDC
+    SAMPLE
+    COPY8
+    ld a, [hl+]                 ; next tile's address (after the last: 2 spare bytes)
     ld e, a
     ld a, [hl+]
     ld d, a
     jr .pairDone
 .soundOnly
+    IF DEF(FULL)
+    ldh a, [hPairs]
+    cp 72 - 35
+    jr nz, .same2
+    ld a, LCDC_BOT
+    ldh [hLcdc2], a
+.same2
+    ENDC
     WAIT_HBLANK
     SAMPLE
     WAIT_HBLANK
+    IF DEF(FULL)
+    ldh a, [hLcdc2]
+    ldh [rLCDC], a
+    ENDC
     SAMPLE
 .pairDone
     ldh a, [hPairs]
@@ -620,6 +718,22 @@ UpdateOsd:
     cp c
     ret z
 .draw
+    IF DEF(FULL)
+    ld a, b
+    ldh [hOsdShown], a
+    ldh a, [hSec]
+    ldh [hOsdSec], a
+    ld a, 2 * OSD_SPRITES       ; hidden: only the sprite positions change
+    bit 7, b
+    jr z, .step
+    push de
+    call BuildGlyphs
+    pop de
+    xor a                       ; shown: redraw the tiles, two refreshes each
+.step
+    ldh [hOsdStep], a
+    ret
+    ENDC
     push de
     ld a, b
     ldh [hOsdShown], a
@@ -749,6 +863,44 @@ ReadPad:
 
 OsdFont:
     OSD_FONT
+
+IF DEF(FULL)
+; One step of a time-bar change per refresh: a sprite tile, then the OAM.
+OsdStep:                        ; steps 0..11: half a tile each; 12: OAM
+    ldh a, [hOsdStep]
+    cp 2 * OSD_SPRITES
+    jr c, .tile
+    ret nz                      ; idle
+    ld a, OSD_IDLE
+    ldh [hOsdStep], a
+    ldh a, [hOsdShown]
+    rlca
+    and 1
+    ld hl, $FE00
+    jp OsdOam
+.tile
+    ld b, a
+    inc a
+    ldh [hOsdStep], a
+    srl b                       ; tile; carry = second half
+    ld a, b
+    jp nc, MergeRows
+    swap a
+    ld l, a
+    ld h, $80                   ; $8000 + 16 * tile
+    jp PlaneRows
+
+FullMap:                        ; tile at TILE_VRAM + 16 * I
+FOR I, 360
+    IF I < 180
+        db LOW((TILE_VRAM + 16 * I - $8000) / 16)
+    ELSE
+        db LOW((TILE_VRAM + 16 * I - $8800) / 16 + 128)
+    ENDC
+ENDR
+
+    INCLUDE "src/osd_sprite.inc"
+ENDC
 
 SECTION "Index", ROM0[$3800]
     INCBIN "index.bin"

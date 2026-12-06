@@ -10,6 +10,9 @@ Turns a video file into a Game Boy Color ROM that plays it with sound.
   double speed mode, its second VRAM bank and HBlank DMA. On an original Game Boy it shows a message
   saying so. For the original Game Boy there is a separate ROM, see below.
 * When the video ends it starts again.
+* Picture shape (`--fit`, on both consoles and on the website): `letterbox` (the default, black
+  bars), `stretch` (the whole video squeezed onto the whole 160x144 screen) or `zoom` (the whole
+  screen at the right proportions, the sides cut off). See "Full screen" below.
 
 ## Buttons
 | Button | |
@@ -32,7 +35,8 @@ JavaScript ports of `encode_color.py` and `encode_dmg.py` run in a Web Worker. T
 of each player; it writes the restart-point table, ROM size and checksums itself. Rebuild it after
 changing the players with
 
-    python3 tools/build_web.py Goodfellas.gbc Goodfellas_DMG.gb   # web/template.html -> web/index.html
+    # web/template.html -> web/index.html; any build of each player will do
+    python3 tools/build_web.py Goodfellas.gbc Goodfellas_full.gbc Goodfellas_DMG.gb Goodfellas_DMG_full.gb
 
 Downloads are a .zip with the ROM inside (the page's download allowlist has no .gb/.gbc).
 
@@ -41,6 +45,7 @@ Needs Python 3 with numpy, ffmpeg and [RGBDS](https://rgbds.gbdev.io/) (0.9+).
 
     ./build.sh Goodfellas.mp4                 # -> Goodfellas.gbc (8 MB)
     ./build.sh movie.mp4 movie.gbc --rom-mb 4 # smaller ROM, lower picture quality
+    ./build.sh movie.mp4 movie.gbc --fit zoom # full screen (or --fit stretch)
 
 `build/preview.mp4` shows what the Game Boy will show, with the same 4-bit sound.
 `tools/encode_color.py` encodes it (`tools/encode.py` holds the shared sound and tile code).
@@ -54,7 +59,8 @@ Encoder options (`tools/encode.py`):
 
 | Option | Default | |
 |---|---|---|
-| `--period P` | 4 | screen refreshes per picture: 4 = 15 fps (3 = 20 fps can make the decoder late) |
+| `--fit F` | letterbox | `letterbox`, `stretch` or `zoom` |
+| `--period P` | 4 (5 full screen) | screen refreshes per picture: 4 = 15 fps, 5 = 12 fps (3 = 20 fps can make the decoder late) |
 | `--rom-mb MB` | 8 | ROM size; the picture budget is whatever the sound leaves |
 | `--thr T` | 0.15 | smallest change to a tile worth sending |
 | `--seconds S` | all | only encode the first S seconds |
@@ -70,6 +76,23 @@ per screen refresh. The 180-tile picture is small enough for two copies to fit i
 `$8000` addressing with map `$9800` and the other `$8800` addressing with map `$9C00`. Flipping LCDC
 bits 3 and 4 in VBlank swaps them. The data is one record per screen refresh, holding its 154 sound
 samples and up to 72 tiles (`tools/encode_dmg.py`).
+
+## Full screen
+`--fit stretch` and `--fit zoom` assemble both players with `FULL` defined (the encoders write it
+into `config.inc`). The picture is 160x144, 360 tiles, which uses every background tile, so:
+
+* The top 180 tiles are read with `$8000` addressing and the bottom 180 with `$8800` addressing:
+  LCDC bit 4 is switched off after line 71 and on again in VBlank.
+* The time bar is drawn with 6 sprites in a 3x5 font, two characters to a sprite, white with a black
+  outline (`src/osd_sprite.inc`).
+* Color: 12 pictures a second. A picture is copied in 3 HBlank DMA runs (128, 128 and 104 blocks)
+  in 3 refreshes, its palette attributes (at most 36 per VBlank) wait in WRAM bank 2. A restart
+  point is sent over two pictures, top half then bottom half.
+* Original Game Boy: VRAM holds only one copy, so new tiles appear on screen as they arrive, 72 a
+  refresh, from a queue (a picture may add only what the queue can send before the next one).
+
+On both consoles the VBlank work (attribute writes, the time bar) stops before the screen starts
+drawing again: VRAM can't be written while a line is drawn.
 
 ## How it works (Color version)
 * **Video data.** A full picture is 240 tiles of 16 bytes (3840 bytes), too much to store every

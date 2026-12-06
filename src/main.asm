@@ -22,6 +22,13 @@
 ;   (hold to keep going), Up/Down 30 s, Select shows the time bar. Skipping
 ;   jumps to a restart point: every few seconds the encoder sends a whole
 ;   picture, listed in the index at $3800.
+; * FULL (set by the encoder for its stretch and zoom modes): the picture is
+;   the whole 160x144 screen, 360 tiles at $8180-$97FF in each VRAM bank.
+;   That is more than one tile addressing mode reaches, so a LYC interrupt
+;   switches LCDC bit 4 at line 72: the top half takes its tiles in $8000
+;   mode, the bottom half in $8800 mode. HBlank DMA copies a picture in three
+;   parts, the attribute lists live in WRAM bank 2 and the time bar is made of
+;   sprites (src/osd_sprite.inc).
 ; Runs in double-speed mode. On an original Game Boy it shows a message.
 
 INCLUDE "config.inc"
@@ -56,24 +63,54 @@ DEF rHDMA2 EQU $FF52
 DEF rHDMA3 EQU $FF53
 DEF rHDMA4 EQU $FF54
 DEF rHDMA5 EQU $FF55
+DEF rLYC   EQU $FF45
+DEF rOCPS  EQU $FF6A
+DEF rOCPD  EQU $FF6B
 DEF rBCPS  EQU $FF68
 DEF rBCPD  EQU $FF69
 DEF rSVBK  EQU $FF70
 DEF rIE    EQU $FFFF
 
-DEF LCDC_ON  EQU %10010001     ; LCD on, tiles at $8000, BG map $9800, BG on
 DEF IE_VBLANK EQU %001
+DEF IE_STAT   EQU %010
 DEF IE_TIMER  EQU %100
-DEF TOP_ROW   EQU 3            ; picture rows 3..14 of the 18 visible
-DEF BLACK_TILE EQU 240
-
 DEF wRing  EQU $C000           ; 256-byte sound ring
 DEF wPal   EQU $C100           ; 2 x 64 bytes of palettes
+IF DEF(FULL)
+DEF LCDC_ON  EQU %10010011     ; LCD on, $8000 tiles (top half), BG map $9800, sprites, BG on
+DEF IE_START EQU IE_VBLANK | IE_STAT
+DEF TOP_ROW   EQU 0
+DEF NT        EQU 360          ; tiles per picture
+DEF PARTS     EQU 3            ; HBlank DMA runs: 128, 128 and 104 x 16 bytes
+DEF RUN       EQU 128         ; blocks per HBlank DMA run (128 at most)
+DEF TILE_VRAM EQU $8180
+DEF wOsdTiles EQU $C180        ; 6 sprite tiles of the time bar
+DEF wOam   EQU $C1E0           ; and their OAM entries
+DEF wGlyphs EQU $C200
+DEF wRows  EQU $C210
+DEF wOsd   EQU $C220           ; (letterbox time bar, unused here)
+DEF BLACK_TILE EQU 0
+DEF wTiles EQU $C280           ; 5760 bytes (WRAM bank 1 from $D000)
+DEF wAttr0 EQU $D000           ; in WRAM bank 2
+DEF wAttr1 EQU $D000 + 3 * ATTR_PER_VBLANK * PERIOD
+    ASSERT wTiles + NT * 16 <= $DE00
+    ASSERT wAttr1 + 3 * ATTR_PER_VBLANK * PERIOD <= $DE00
+ELSE
+DEF LCDC_ON  EQU %10010001     ; LCD on, tiles at $8000, BG map $9800, BG on
+DEF IE_START EQU IE_VBLANK
+DEF TOP_ROW   EQU 3            ; picture rows 3..14 of the 18 visible
+DEF NT        EQU 240
+DEF PARTS     EQU 2            ; 2 x 120 x 16 bytes
+DEF RUN       EQU 120
+DEF TILE_VRAM EQU $8000
+DEF BLACK_TILE EQU 240
 DEF wAttr0 EQU $C200           ; 2 attribute lists, up to 3 x 64 x PERIOD bytes each
 DEF wAttr1 EQU $C200 + 3 * ATTR_PER_VBLANK * PERIOD
 DEF wOsd   EQU $C800           ; 15 tile numbers of the time bar
 DEF wTiles EQU $D000           ; 3840 bytes, copied to VRAM by HBlank DMA
     ASSERT wAttr1 + 3 * ATTR_PER_VBLANK * PERIOD <= wOsd
+ENDC
+    ASSERT NT <= PARTS * RUN && NT > (PARTS - 1) * RUN && RUN <= 128
 
 ; Index (written by the encoder or the web converter)
 DEF VideoBank   EQU $3800      ; first ROM bank of the video
@@ -110,10 +147,11 @@ hVidPtrHi:  db
 hSlot:      db      ; palette/attribute slot the main loop fills next
 hReady:     db      ; 1 = a decoded picture waits
 hReadySlot: db
-hReadyN:    db      ; its number of attribute changes
+hReadyN:    db      ; its number of attribute changes (16 bits)
+hReadyNHi:  db
 hXfer:      db      ; 1 = the hidden VRAM bank got a new picture this period
 hShowSlot:  db      ; palettes to load when it is shown
-hPart2:     db      ; 1 = second half still to start
+hPart2:     db      ; DMA runs still to start
 hBack:      db      ; hidden VRAM bank
 hPhase:     db      ; refresh within the period
 hStarted:   db      ; sound timer running
@@ -122,6 +160,7 @@ hCount:     db
 hAttrLo:    db      ; attribute changes still to write
 hAttrHi:    db
 hAttrN:     db
+hAttrNHi:   db
 hPaused:    db
 hPad:       db      ; buttons held (1 = pressed)
 hRepeat:    db      ; refreshes until a held Left/Right skips again
@@ -138,10 +177,16 @@ hOsdTimer:  db      ; refreshes it stays on after a skip
 hOsdDirty:  db
 hOsdShown:  db      ; what wOsd shows: $80 visible, $40 paused, or 0
 hOsdSec:    db
+hTmp:       db
 hEnd:
 
 SECTION "VBlank vector", ROM0[$40]
     jp VBlankISR
+
+IF DEF(FULL)
+SECTION "STAT vector", ROM0[$48]
+    jp StatISR
+ENDC
 
 SECTION "Timer vector", ROM0[$50]
     jp TimerISR
@@ -185,11 +230,32 @@ TimerISR:
     pop af
     reti
 
+IF DEF(FULL)
+; Line 71: from line 72 on, tiles come from $8800 addressing. Waits for
+; HBlank so the change can't land in the middle of a line.
+StatISR:
+    push af
+.wait
+    ldh a, [rSTAT]
+    and 3
+    jr nz, .wait
+    ldh a, [rLCDC]
+    and ~%10000
+    ldh [rLCDC], a
+    pop af
+    reti
+ENDC
+
 VBlankISR:
     push af
     push bc
     push de
     push hl
+    IF DEF(FULL)
+    ldh a, [rLCDC]              ; top half: $8000 tiles
+    or %10000
+    ldh [rLCDC], a
+    ENDC
     ldh a, [hFrames]
     inc a
     ldh [hFrames], a
@@ -294,16 +360,19 @@ VBlankISR:
     ldh [hReady], a
     inc a
     ldh [hXfer], a
+    ld a, PARTS - 1
     ldh [hPart2], a
     ldh a, [hBack]
     ldh [rVBK], a
     ld a, HIGH(wTiles)
     ldh [rHDMA1], a
-    xor a
+    ld a, LOW(wTiles)
     ldh [rHDMA2], a
-    ldh [rHDMA3], a             ; -> $8000
+    ld a, HIGH(TILE_VRAM)
+    ldh [rHDMA3], a
+    ld a, LOW(TILE_VRAM)
     ldh [rHDMA4], a
-    ld a, $80 | (120 - 1)       ; HBlank DMA, 1920 bytes
+    ld a, $80 | (RUN - 1)       ; HBlank DMA, RUN x 16 bytes
     ldh [rHDMA5], a
     ldh a, [hReadySlot]         ; its palettes and attribute changes
     ldh [hShowSlot], a
@@ -319,24 +388,38 @@ VBlankISR:
     ldh [hAttrHi], a
     ldh a, [hReadyN]
     ldh [hAttrN], a
+    ldh a, [hReadyNHi]
+    ldh [hAttrNHi], a
     jr .phaseDone
 
-.phase1
-    dec a
-    jr nz, .phaseDone
+.phase1                         ; the next DMA run, one per refresh
+    cp PARTS
+    jr nc, .phaseDone
+    ld b, a
     ldh a, [hPart2]
     or a
     jr z, .phaseDone
-    xor a
+    dec a
     ldh [hPart2], a
-    ld a, HIGH(wTiles + $780)
+    ld a, b
+    dec a
+    ld hl, wTiles + RUN * 16
+    ld de, TILE_VRAM + RUN * 16
+    ld c, $80 | (RUN - 1)
+    jr z, .run
+    ld hl, wTiles + RUN * 32
+    ld de, TILE_VRAM + RUN * 32
+    ld c, $80 | (NT - 2 * RUN - 1)
+.run
+    ld a, h
     ldh [rHDMA1], a
-    ld a, $80
+    ld a, l
     ldh [rHDMA2], a
-    ldh [rHDMA4], a
-    ld a, $07                   ; -> $8780
+    ld a, d
     ldh [rHDMA3], a
-    ld a, $80 | (120 - 1)
+    ld a, e
+    ldh [rHDMA4], a
+    ld a, c
     ldh [rHDMA5], a
 
 .phaseDone
@@ -351,43 +434,101 @@ VBlankISR:
     ei                          ; the sound timer may interrupt the rest
 
     ; attribute changes for the hidden map (VRAM bank 1)
+    ldh a, [hAttrNHi]
+    ld b, a
     ldh a, [hAttrN]
-    or a
+    ld c, a
+    or b
     jr z, .attrDone
+    ld a, b
+    or a
+    jr nz, .many
+    ld a, c
     cp ATTR_PER_VBLANK + 1
     jr c, .few
-    ld a, ATTR_PER_VBLANK
+.many
+    ld c, ATTR_PER_VBLANK
 .few
-    ld c, a
     ldh a, [hAttrN]
     sub c
     ldh [hAttrN], a
+    ldh a, [hAttrNHi]
+    sbc 0
+    ldh [hAttrNHi], a
     ldh a, [hAttrLo]
     ld l, a
     ldh a, [hAttrHi]
     ld h, a
+    IF DEF(FULL)
+    ldh a, [rSVBK]
+    ld b, a
+    ld a, 2
+    ldh [rSVBK], a
+    ENDC
     ld a, 1
     ldh [rVBK], a
 .attr
+    di                          ; (no sound interrupt between the check and the write)
+    ldh a, [rSTAT]              ; VBlank over (mode 2 or 3: VRAM soon locked):
+    bit 1, a                    ; the rest waits for the next one
+    jr nz, .attrLate
     ld a, [hl+]
     ld e, a
     ld a, [hl+]
     ld d, a
     ld a, [hl+]
     ld [de], a
+    ei
     dec c
     jr nz, .attr
+.attrLate
+    ei
+    ldh a, [hAttrN]             ; give back the ones not written
+    add c
+    ldh [hAttrN], a
+    ldh a, [hAttrNHi]
+    adc 0
+    ldh [hAttrNHi], a
+    IF DEF(FULL)
+    ld a, b
+    ldh [rSVBK], a
+    ENDC
     ldh a, [hBack]              ; HBlank DMA writes to the hidden bank
     ldh [rVBK], a
     ld a, l
     ldh [hAttrLo], a
     ld a, h
     ldh [hAttrHi], a
+    IF DEF(FULL)
+    jr .osdDone                 ; the time bar waits for a VBlank without attributes
+    ENDC
 .attrDone
-    ldh a, [hOsdDirty]          ; time bar, in both maps
+    ldh a, [hOsdDirty]
     or a
     jr z, .osdDone
+    IF DEF(FULL)
     xor a
+    ldh [hOsdDirty], a
+    ldh [rVBK], a
+    ld hl, wOsdTiles            ; sprite tiles, then their OAM entries
+    ld de, $8000
+    ld c, 16 * OSD_SPRITES
+.osd
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    dec c
+    jr nz, .osd
+    ld de, $FE00
+    ld c, 4 * OSD_SPRITES
+.oam
+    ld a, [hl+]
+    ld [de], a
+    inc e
+    dec c
+    jr nz, .oam
+    ELSE
+    xor a                       ; time bar, in both maps
     ldh [hOsdDirty], a
     ldh [rVBK], a
     ld hl, wOsd
@@ -402,6 +543,7 @@ VBlankISR:
     inc e
     dec c
     jr nz, .osd
+    ENDC
     ldh a, [hBack]
     ldh [rVBK], a
 .osdDone
@@ -551,12 +693,35 @@ Restart:
     call DrawMap
     ld hl, $9C00
     call DrawMap
+    IF DEF(FULL)
+    ld hl, $FE00                ; no sprites until the time bar
+    ld c, 160
+    xor a
+.oam
+    ld [hl+], a
+    dec c
+    jr nz, .oam
+    ld a, $80                   ; sprite palette 0: colour 1 black, colour 3 white
+    ldh [rOCPS], a
+    ld hl, ObjPal
+    ld c, 8
+.obp
+    ld a, [hl+]
+    ldh [rOCPD], a
+    dec c
+    jr nz, .obp
+    ld a, 71
+    ldh [rLYC], a
+    ld a, %01000000             ; STAT interrupt on LY = LYC
+    ldh [rSTAT], a
+    ELSE
     call LoadOsdFont            ; bank 0
     ld a, 1
     ldh [rVBK], a
     call LoadOsdFont            ; bank 1
     xor a
     ldh [rVBK], a
+    ENDC
 
     ; all palettes black until the first picture
     ld a, $80
@@ -569,7 +734,7 @@ Restart:
     jr nz, .pal
 
     ld hl, wTiles               ; the picture buffer starts black, like VRAM
-    ld bc, 240 * 16
+    ld bc, NT * 16
     ld d, 0
     call Fill
 
@@ -604,7 +769,7 @@ Restart:
     ldh [rLCDC], a
     xor a
     ldh [rIF], a
-    ld a, IE_VBLANK
+    ld a, IE_START
     ldh [rIE], a
     ei
 
@@ -657,30 +822,44 @@ MainLoop:
     inc e
     dec c
     jr nz, .palCopy
-    ld a, [hl+]                 ; attribute changes: N x 3 bytes
+    ld a, [hl+]                 ; attribute changes: N (16 bits) x 3 bytes
     ldh [hReadyN], a
     ld c, a
+    ld a, [hl+]
+    ldh [hReadyNHi], a
+    ld b, a
     ldh a, [hSlot]
     or a
     ld de, wAttr0
     jr z, .attrSlot
     ld de, wAttr1
 .attrSlot
-    ld a, c
-    or a
-    jr z, .tiles
+    IF DEF(FULL)
+    ld a, 2                     ; (no DMA runs while the main loop decodes)
+    ldh [rSVBK], a
+    ENDC
+    ld a, b
+    or c
+    jr z, .attrsDone
 .attrCopy
     REPT 3
     ld a, [hl+]
     ld [de], a
     inc de
     ENDR
-    dec c
+    dec bc
+    ld a, b
+    or c
     jr nz, .attrCopy
+.attrsDone
+    IF DEF(FULL)
+    ld a, 1
+    ldh [rSVBK], a
+    ENDC
 
 .tiles
     ld de, wTiles
-    ld a, 30
+    ld a, NT / 8
     ldh [hCount], a
 .byte
     call Refill
@@ -755,6 +934,41 @@ Fill:                           ; hl = dest, bc = count, d = value
     jr nz, Fill
     ret
 
+IF DEF(FULL)
+DrawMap:                        ; hl = map, all 18 rows from the picture
+    ld de, FullMap
+    ld b, 18
+.row
+    ld c, 20
+.col
+    ld a, [de]
+    inc de
+    ld [hl+], a
+    dec c
+    jr nz, .col
+    ld a, l
+    add 12
+    ld l, a
+    jr nc, .nc
+    inc h
+.nc
+    dec b
+    jr nz, .row
+    ret
+
+FullMap:                        ; tile at TILE_VRAM + 16 * I
+FOR I, NT
+    IF I < 180
+        db LOW((TILE_VRAM + 16 * I - $8000) / 16)              ; $8000 addressing
+    ELSE
+        db LOW((TILE_VRAM + 16 * I - $8800) / 16 + 128)        ; $8800 addressing
+    ENDC
+ENDR
+ObjPal:
+    dw $7FFF, $0000, $7FFF, $7FFF
+
+    INCLUDE "src/osd_sprite.inc"
+ELSE
 DrawMap:                        ; hl = map; black rows around 20x12 picture tiles
     ld b, 0                     ; row
 .row
@@ -787,6 +1001,7 @@ DrawMap:                        ; hl = map; black rows around 20x12 picture tile
     jr nz, .row
     ret
 
+ENDC
 
 ; An original Game Boy (or Pocket) can't play the video: say so on screen.
 NeedsColor:
@@ -836,7 +1051,7 @@ NeedsColor:
 .show
     ld a, %11100100
     ldh [rBGP], a
-    ld a, LCDC_ON
+    ld a, %10010001
     ldh [rLCDC], a
 .stop
     halt
@@ -957,6 +1172,32 @@ UpdateOsd:
     ldh [hOsdShown], a
     ldh a, [hSec]
     ldh [hOsdSec], a
+    IF DEF(FULL)
+    bit 7, b
+    jr z, .oam
+    call BuildGlyphs
+    xor a
+.compose
+    push af
+    swap a                      ; tile * 16
+    add LOW(wOsdTiles)
+    ld l, a
+    ld h, HIGH(wOsdTiles)
+    pop af
+    push af
+    call ComposeTile
+    pop af
+    inc a
+    cp OSD_SPRITES
+    jr nz, .compose
+.oam
+    ldh a, [hOsdShown]
+    rlca
+    and 1
+    ld hl, wOam
+    call OsdOam
+    jr .done
+    ENDC
     ld hl, wOsd
     bit 7, b
     jr nz, .text
@@ -1151,6 +1392,7 @@ Seek:
     ldh [hPhase], a
     ldh [hStarted], a
     ldh [hAttrN], a
+    ldh [hAttrNHi], a
     ldh [hRd], a
     ldh [hWr], a
     ldh [hNib], a
