@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GB Video Converter</title>
+<meta name="theme-color" content="#3f51b5">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
@@ -506,6 +510,10 @@ save.onclick=async()=>{
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([romOut]));a.download=romName;document.body.appendChild(a);a.click();
   setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)};
 }
+</script>
+<script>
+// installable app (Chrome / Edge "Install"): only when served from a website
+if("serviceWorker" in navigator&&(location.protocol=="https:"||location.hostname=="localhost"))try{navigator.serviceWorker.register("sw.js").catch(()=>{})}catch(e){}
 </script>
 </body>
 </html>

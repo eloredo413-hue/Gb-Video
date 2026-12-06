@@ -11,3 +11,5 @@ build_color_test/
 build_dmg_test/
 build_full*/
 build_dmg_full*/
+!web/icons/*.png
+!docs/icons/*.png

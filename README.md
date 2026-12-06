@@ -40,6 +40,12 @@ changing the players with
 
 Downloads are a .zip with the ROM inside (the page's download allowlist has no .gb/.gbc).
 
+`build_web.py` also writes `docs/`: the page with a web app manifest, an offline cache
+(`web/sw.js`) and icons. Served by GitHub Pages (Settings > Pages > Deploy from a branch, this
+branch, folder `/docs`) it can be installed as an app from Chrome or Edge, and then works offline.
+A downloaded copy of `index.html` opened from disk still works, but browsers only offer to install
+pages served over HTTPS.
+
 ## Building
 Needs Python 3 with numpy, ffmpeg and [RGBDS](https://rgbds.gbdev.io/) (0.9+).
 

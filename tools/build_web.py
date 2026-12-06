@@ -26,3 +26,16 @@ for key, path in zip(["GBC", "GBC_FULL", "DMG", "DMG_FULL"], sys.argv[1:5]):
     page = page.replace(f"@@CODE_{key}@@", bank0(path))
 open(os.path.join(web, "index.html"), "w").write(page)
 print("wrote web/index.html")
+
+# docs/: the same page with its app manifest, offline cache and icons, ready for
+# GitHub Pages (Settings > Pages > deploy from the branch, folder /docs), where
+# Chrome and Edge offer to install it as an app
+import shutil
+docs = os.path.join(here, "..", "docs")
+os.makedirs(os.path.join(docs, "icons"), exist_ok=True)
+for f in ["index.html", "manifest.webmanifest", "sw.js"]:
+    shutil.copy(os.path.join(web, f), os.path.join(docs, f))
+for f in os.listdir(os.path.join(web, "icons")):
+    shutil.copy(os.path.join(web, "icons", f), os.path.join(docs, "icons", f))
+open(os.path.join(docs, ".nojekyll"), "w").close()
+print("wrote docs/")
