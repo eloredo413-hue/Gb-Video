@@ -20,6 +20,8 @@ Needs Python 3 with numpy, ffmpeg and [RGBDS](https://rgbds.gbdev.io/) (0.9+).
 `./rebuild.sh` re-assembles the code without encoding the video again.
 `python3 tools/color_mockup.py movie.mp4 build/preview.mp4 out.png` makes still frames comparing the grey
 ROM with a Game Boy Color mock-up (8 palettes of 4 colors, one per 8x8 tile).
+`tools/atari_mockup.py` takes the same arguments and makes an Atari 2600 mock-up (40 playfield
+blocks across, 2 colors per row).
 
 Encoder options (`tools/encode.py`):
 
