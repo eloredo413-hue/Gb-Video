@@ -18,6 +18,8 @@ Needs Python 3 with numpy, ffmpeg and [RGBDS](https://rgbds.gbdev.io/) (0.9+).
 
 `build/preview.mp4` shows what the Game Boy will show, with the same 4-bit sound.
 `./rebuild.sh` re-assembles the code without encoding the video again.
+`python3 tools/color_mockup.py movie.mp4 build/preview.mp4 out.png` makes still frames comparing the grey
+ROM with a Game Boy Color mock-up (8 palettes of 4 colors, one per 8x8 tile).
 
 Encoder options (`tools/encode.py`):
 
