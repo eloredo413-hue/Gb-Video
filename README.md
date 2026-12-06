@@ -11,6 +11,31 @@ Turns a video file into a Game Boy Color ROM that plays it with sound.
   saying so. For the original Game Boy there is a separate ROM, see below.
 * When the video ends it starts again.
 
+## Buttons
+| Button | |
+|---|---|
+| Start or A | pause / resume |
+| B | start over |
+| Left / Right | skip back / ahead about 5 s (hold to keep skipping; Left more than 2 s into a section goes to its start) |
+| Up / Down | skip ahead / back 30 s |
+| Select | show or hide the time bar (`▶ 01:23 / 04:09`), which also shows while paused and after a skip |
+
+Skipping works through restart points: every ~5 s (at most 127 of them) the encoder sends a whole
+picture (both pictures K and K+1 on the original Game Boy, one per VRAM buffer), and writes a table
+of them at `$3800` in bank 0: video bank and address, sound position, time. Both players read only
+this table and the data, so the code in bank 0 is the same for every video.
+
+## Website
+`web/index.html` converts an MP4 into either ROM in the browser, in an early-Material-Design page:
+the frames are grabbed from a `<video>` element, the sound decoded and filtered with Web Audio, and
+JavaScript ports of `encode_color.py` and `encode_dmg.py` run in a Web Worker. The page holds bank 0
+of each player; it writes the restart-point table, ROM size and checksums itself. Rebuild it after
+changing the players with
+
+    python3 tools/build_web.py Goodfellas.gbc Goodfellas_DMG.gb   # web/template.html -> web/index.html
+
+Downloads are a .zip with the ROM inside (the page's download allowlist has no .gb/.gbc).
+
 ## Building
 Needs Python 3 with numpy, ffmpeg and [RGBDS](https://rgbds.gbdev.io/) (0.9+).
 
