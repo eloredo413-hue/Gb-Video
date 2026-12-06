@@ -5,3 +5,4 @@ build/
 *.sav
 *.png
 build_dmg/
+__pycache__/
