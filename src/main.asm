@@ -18,6 +18,7 @@
 ; Runs in double-speed mode.
 
 INCLUDE "config.inc"
+INCLUDE "src/font.inc"
 
 DEF rP1    EQU $FF00
 DEF rTMA   EQU $FF06
@@ -39,6 +40,7 @@ DEF rSTAT  EQU $FF41
 DEF rSCY   EQU $FF42
 DEF rSCX   EQU $FF43
 DEF rLY    EQU $FF44
+DEF rBGP   EQU $FF47
 DEF rKEY1  EQU $FF4D
 DEF rVBK   EQU $FF4F
 DEF rHDMA1 EQU $FF51
@@ -279,10 +281,7 @@ Start:
     ldh a, [rKEY1]              ; reads $FF on a Game Boy without color
     inc a
     jr nz, .cgb
-.dmg                            ; needs a Game Boy Color
-    di
-    halt
-    jr .dmg
+    jp NeedsColor
 .cgb
     di
     ld sp, $E000
@@ -559,3 +558,71 @@ DrawMap:                        ; hl = map; black rows around 20x12 picture tile
 
 Palette:
     GREY_PALETTE
+
+; An original Game Boy (or Pocket) can't play the video: say so on screen.
+NeedsColor:
+    di
+    ld sp, $E000
+.wait
+    ldh a, [rLY]
+    cp 144
+    jr c, .wait
+    xor a
+    ldh [rLCDC], a
+    ldh [rNR52], a              ; sound off
+    ldh [rSCX], a
+    ldh [rSCY], a
+    ld hl, $8000
+    ld de, FontTiles
+    ld bc, FontTilesEnd - FontTiles
+.tiles
+    ld a, [de]
+    inc de
+    ld [hl+], a
+    dec bc
+    ld a, b
+    or c
+    jr nz, .tiles
+    ld hl, $9800
+    ld bc, $400
+    ld d, 0
+    call Fill
+    ld de, Message
+.line
+    ld a, [de]                  ; each line: map address, text, 0
+    inc de
+    cp $FF
+    jr z, .show
+    ld l, a
+    ld a, [de]
+    inc de
+    ld h, a
+.char
+    ld a, [de]
+    inc de
+    cp $FF
+    jr z, .line
+    ld [hl+], a
+    jr .char
+.show
+    ld a, %11100100
+    ldh [rBGP], a
+    ld a, LCDC_ON
+    ldh [rLCDC], a
+.stop
+    halt
+    jr .stop
+
+FontTiles:
+    FONT_TILES
+FontTilesEnd:
+
+MACRO TEXT                      ; row, text (centered)
+    dw $9800 + \1 * 32 + (20 - STRLEN(\2)) / 2
+    db \2, $FF
+ENDM
+Message:
+    TEXT 6, "THIS VIDEO NEEDS"
+    TEXT 8, "A GAME BOY COLOR"
+    TEXT 10, "OR GAME BOY ADVANCE"
+    db $FF
